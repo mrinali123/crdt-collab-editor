@@ -1,7 +1,13 @@
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { WebSocketServer, WebSocket } from "ws";
-import { createReplica, applyOp, text } from "../core/crdt.js";
+import { createReplica, receiveOp, text } from "../core/crdt.js";
+
+// Limits, so one bad client cannot eat the server's memory.
+const MAX_MESSAGE_BYTES = 1024;
+const MAX_LETTERS_PER_DOC = 200000;
+const MAX_USER_ID_LENGTH = 64;
+const MAX_COUNTER = 1_000_000_000;
 
 // Only these exact URLs can be downloaded. Everything else is a 404.
 const FILES = {
@@ -23,12 +29,13 @@ const httpServer = http.createServer(async (req, res) => {
   res.end(content);
 });
 
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server: httpServer, maxPayload: MAX_MESSAGE_BYTES });
 const rooms = new Map(); // docId -> { replica, sockets }
 
 function isValidId(id) {
   return Array.isArray(id) && id.length === 2 &&
-    typeof id[0] === "string" && Number.isInteger(id[1]) && id[1] > 0;
+    typeof id[0] === "string" && id[0].length > 0 && id[0].length <= MAX_USER_ID_LENGTH &&
+    Number.isInteger(id[1]) && id[1] > 0 && id[1] <= MAX_COUNTER;
 }
 
 function isValidOp(op) {
@@ -69,20 +76,31 @@ wss.on("connection", (socket, request) => {
       console.log("rejected: bad op");
       return;
     }
+    if (op.type === "insert" && room.replica.doc.length >= MAX_LETTERS_PER_DOC) {
+      console.log("rejected: document is full");
+      return;
+    }
 
-    const ok = applyOp(room.replica, op);
-    if (!ok) {
-      console.log("op waiting on a missing letter (not handled yet)");
+    // Ops whose letter is missing wait; ops that become ready are returned too.
+    const applied = receiveOp(room.replica, op);
+    if (applied.length === 0) {
       return;
     }
     console.log(`"${docId}" is now: "${text(room.replica)}"`);
 
-    const message = JSON.stringify(op);
-    for (const other of room.sockets) {
-      if (other !== socket && other.readyState === WebSocket.OPEN) {
-        other.send(message);
+    for (const appliedOp of applied) {
+      const message = JSON.stringify(appliedOp);
+      for (const other of room.sockets) {
+        if (other !== socket && other.readyState === WebSocket.OPEN) {
+          other.send(message);
+        }
       }
     }
+  });
+
+  // Without this, one bad message (e.g. too big) would crash the whole server.
+  socket.on("error", (error) => {
+    console.log(`socket error: ${error.message}`);
   });
 
   socket.on("close", () => {

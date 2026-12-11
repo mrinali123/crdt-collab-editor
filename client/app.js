@@ -1,5 +1,5 @@
 import {
-  createReplica, applyOp, text, applyTextChange,
+  createReplica, receiveOp, mergeSnapshot, text, applyTextChange,
   idBeforeVisibleIndex, visibleIndexAfterId,
 } from "/core/crdt.js";
 
@@ -10,42 +10,61 @@ const replica = createReplica(userId);
 const box = document.getElementById("box");
 const status = document.getElementById("status");
 
-const ws = new WebSocket(`ws://${location.host}/?doc=${encodeURIComponent(docId)}`);
+let ws = null;
+let retryDelay = 500;
 
-ws.onopen = () => {
-  status.textContent = `connected to "${docId}" as ${userId}`;
-  box.disabled = false;
-};
+function connect() {
+  const socket = new WebSocket(`ws://${location.host}/?doc=${encodeURIComponent(docId)}`);
+  ws = socket;
 
-ws.onclose = () => {
-  status.textContent = "disconnected";
-  box.disabled = true;
-};
+  socket.onopen = () => {
+    retryDelay = 500;
+    status.textContent = `connected to "${docId}" as ${userId}`;
+    box.disabled = false;
+  };
 
-ws.onmessage = (event) => {
-  const message = JSON.parse(event.data);
+  socket.onclose = () => {
+    box.disabled = true;
+    status.textContent = `disconnected, retrying in ${retryDelay / 1000}s...`;
+    setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 10000);
+  };
 
-  // Remember which letters my cursor / selection are attached to.
-  const startAnchor = idBeforeVisibleIndex(replica, box.selectionStart);
-  const endAnchor = idBeforeVisibleIndex(replica, box.selectionEnd);
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
 
-  if (message.type === "snapshot") {
-    replica.doc = message.doc;
-  } else {
-    applyOp(replica, message);
-  }
-  box.value = text(replica);
+    // Remember which letters my cursor / selection are attached to.
+    const startAnchor = idBeforeVisibleIndex(replica, box.selectionStart);
+    const endAnchor = idBeforeVisibleIndex(replica, box.selectionEnd);
 
-  // Put the cursor / selection back next to those same letters.
-  box.setSelectionRange(
-    visibleIndexAfterId(replica, startAnchor),
-    visibleIndexAfterId(replica, endAnchor)
-  );
-};
+    if (message.type === "snapshot") {
+      // Merge (do not replace), then send the server whatever it is missing.
+      const missing = mergeSnapshot(replica, message.doc);
+      for (const op of missing) {
+        socket.send(JSON.stringify(op));
+      }
+    } else {
+      receiveOp(replica, message);
+    }
+    box.value = text(replica);
+
+    // Put the cursor / selection back next to those same letters.
+    box.setSelectionRange(
+      visibleIndexAfterId(replica, startAnchor),
+      visibleIndexAfterId(replica, endAnchor)
+    );
+  };
+}
 
 box.addEventListener("input", () => {
   const ops = applyTextChange(replica, box.value);
-  for (const op of ops) {
-    ws.send(JSON.stringify(op));
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    for (const op of ops) {
+      ws.send(JSON.stringify(op));
+    }
   }
+  // If the socket is not open, the ops stay in the replica and are
+  // sent automatically after reconnecting (via mergeSnapshot).
 });
+
+connect();

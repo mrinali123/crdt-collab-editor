@@ -1,6 +1,4 @@
-export function createReplica(userId) {
-  return { userId: userId, doc: [] };
-}
+export function createReplica(userId) { return { userId: userId, doc: [], pending: [] }; }
 
 function sameId(a, b) {
   return a[0] === b[0] && a[1] === b[1];
@@ -157,4 +155,89 @@ export function visibleIndexAfterId(replica, id) {
     }
   }
   return count;
+}
+// ---------- Step 7: waiting list, merging, reconnecting ----------
+
+const MAX_PENDING = 1000;
+
+// Has this exact op already been applied to this replica?
+function isAlreadyApplied(replica, op) {
+  const pos = indexOfId(replica, op.id);
+  if (op.type === "insert") {
+    return pos !== -1;
+  }
+  if (op.type === "remove") {
+    return pos !== -1 && replica.doc[pos].deleted;
+  }
+  return false;
+}
+
+// Like applyOp, but ops whose dependency is missing wait in replica.pending
+// and are retried whenever something new gets applied.
+// Returns the list of ops that were newly applied (this one and/or waiting ones).
+export function receiveOp(replica, op) {
+  replica.pending.push(op);
+  const applied = [];
+
+  let progress = true;
+  while (progress) {
+    progress = false;
+    const waiting = [];
+    for (const candidate of replica.pending) {
+      if (isAlreadyApplied(replica, candidate)) {
+        continue; // duplicate: drop it
+      }
+      if (applyOp(replica, candidate)) {
+        applied.push(candidate);
+        progress = true;
+      } else {
+        waiting.push(candidate);
+      }
+    }
+    replica.pending = waiting;
+  }
+
+  // Safety valve: never let the waiting list grow without limit.
+  if (replica.pending.length > MAX_PENDING) {
+    replica.pending = replica.pending.slice(-MAX_PENDING);
+  }
+  return applied;
+}
+
+// Merge a full document (e.g. the server's snapshot) into this replica.
+// Returns the ops this replica has that the other side lacks, so they can be sent back.
+export function mergeSnapshot(replica, remoteDoc) {
+  for (const letter of remoteDoc) {
+    receiveOp(replica, {
+      type: "insert",
+      id: letter.id,
+      char: letter.char,
+      afterId: letter.after,
+    });
+    if (letter.deleted) {
+      receiveOp(replica, { type: "remove", id: letter.id });
+    }
+  }
+
+  const theirs = new Map();
+  for (const letter of remoteDoc) {
+    theirs.set(JSON.stringify(letter.id), letter);
+  }
+
+  const missing = [];
+  for (const letter of replica.doc) {
+    const other = theirs.get(JSON.stringify(letter.id));
+    if (!other) {
+      missing.push({
+        type: "insert",
+        id: letter.id,
+        char: letter.char,
+        afterId: letter.after,
+      });
+    }
+    if (letter.deleted && (!other || !other.deleted)) {
+      missing.push({ type: "remove", id: letter.id });
+    }
+  }
+  return missing;
 }
