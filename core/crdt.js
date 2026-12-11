@@ -133,3 +133,28 @@ export function applyTextChange(replica, newText) {
 
   return ops;
 }
+// The ID of the visible letter just before a cursor position (null = start).
+export function idBeforeVisibleIndex(replica, index) {
+  const visible = replica.doc.filter((letter) => !letter.deleted);
+  if (index <= 0 || visible.length === 0) {
+    return null;
+  }
+  return visible[Math.min(index, visible.length) - 1].id;
+}
+
+// Where a cursor sits (as a text position) when it is right after letter `id`.
+// Works even if that letter was deleted since: it counts the visible letters before it.
+export function visibleIndexAfterId(replica, id) {
+  if (id === null) {
+    return 0;
+  }
+  const pos = indexOfId(replica, id);
+  const upTo = pos === -1 ? replica.doc.length - 1 : pos;
+  let count = 0;
+  for (let i = 0; i <= upTo; i++) {
+    if (!replica.doc[i].deleted) {
+      count++;
+    }
+  }
+  return count;
+}
