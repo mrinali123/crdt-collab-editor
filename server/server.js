@@ -1,7 +1,29 @@
+import http from "node:http";
+import { readFile } from "node:fs/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, applyOp, text } from "../core/crdt.js";
 
-const wss = new WebSocketServer({ port: 8080 });
+// Only these exact URLs can be downloaded. Everything else is a 404.
+const FILES = {
+  "/": { path: "client/index.html", type: "text/html" },
+  "/client/app.js": { path: "client/app.js", type: "text/javascript" },
+  "/core/crdt.js": { path: "core/crdt.js", type: "text/javascript" },
+};
+
+const httpServer = http.createServer(async (req, res) => {
+  const pathname = new URL(req.url, "http://localhost").pathname;
+  const file = FILES[pathname];
+  if (!file) {
+    res.writeHead(404);
+    res.end("not found");
+    return;
+  }
+  const content = await readFile(new URL("../" + file.path, import.meta.url));
+  res.writeHead(200, { "Content-Type": file.type });
+  res.end(content);
+});
+
+const wss = new WebSocketServer({ server: httpServer });
 const rooms = new Map(); // docId -> { replica, sockets }
 
 function isValidId(id) {
@@ -72,4 +94,6 @@ wss.on("connection", (socket, request) => {
   });
 });
 
-console.log("server listening on ws://localhost:8080");
+httpServer.listen(8080, () => {
+  console.log("server listening on http://localhost:8080");
+});

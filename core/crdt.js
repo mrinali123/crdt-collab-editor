@@ -89,3 +89,47 @@ export function localRemove(replica, id) {
   applyOp(replica, op);
   return op;
 }
+// Turn "the text box now says newText" into CRDT ops.
+// Applies them to this replica and returns them so they can be sent.
+export function applyTextChange(replica, newText) {
+  const oldText = text(replica);
+
+  let start = 0;
+  while (
+    start < oldText.length &&
+    start < newText.length &&
+    oldText[start] === newText[start]
+  ) {
+    start++;
+  }
+
+  let oldEnd = oldText.length;
+  let newEnd = newText.length;
+  while (
+    oldEnd > start &&
+    newEnd > start &&
+    oldText[oldEnd - 1] === newText[newEnd - 1]
+  ) {
+    oldEnd--;
+    newEnd--;
+  }
+
+  const visibleIds = replica.doc
+    .filter((letter) => !letter.deleted)
+    .map((letter) => letter.id);
+
+  const ops = [];
+
+  for (let i = start; i < oldEnd; i++) {
+    ops.push(localRemove(replica, visibleIds[i]));
+  }
+
+  let afterId = start === 0 ? null : visibleIds[start - 1];
+  for (let i = start; i < newEnd; i++) {
+    const op = localInsert(replica, newText[i], afterId);
+    ops.push(op);
+    afterId = op.id;
+  }
+
+  return ops;
+}
