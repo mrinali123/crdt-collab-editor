@@ -2,12 +2,11 @@ import { Router } from "express";
 import { createUser, findUserByEmail } from "../db/db.js";
 import {
   hashPassword, verifyPassword, burnTimeLikeAPasswordCheck,
-  startSession, loadUser, sessionCookieOptions, clearCookieOptions, SESSION_COOKIE,
+  startSession, sessionCookieOptions, clearCookieOptions, SESSION_COOKIE,
   endSession, endAllSessions,
 } from "./auth.js";
 
 export const authRouter = Router();
-authRouter.use(loadUser);
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

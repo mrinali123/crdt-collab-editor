@@ -1,0 +1,80 @@
+const who = document.getElementById("who");
+const list = document.getElementById("list");
+const message = document.getElementById("message");
+const titleInput = document.getElementById("title");
+
+function goToLogin() {
+  location.href = "/client/login.html";
+}
+
+async function logOut(path) {
+  try {
+    await fetch(path, { method: "POST" });
+  } finally {
+    goToLogin();
+  }
+}
+document.getElementById("logout").onclick = () => logOut("/api/logout");
+document.getElementById("logoutAll").onclick = () => logOut("/api/logout-all");
+
+function showDocuments(documents) {
+  list.replaceChildren(); // empty the list
+  if (documents.length === 0) {
+    const item = document.createElement("li");
+    item.textContent = "No documents yet. Create your first one above.";
+    list.append(item);
+    return;
+  }
+  for (const doc of documents) {
+    const item = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = `/editor?doc=${encodeURIComponent(doc.id)}`;
+    link.textContent = doc.title; // textContent, never innerHTML: titles are user input
+    item.append(link, ` (created ${new Date(doc.createdAt).toLocaleDateString()})`);
+    list.append(item);
+  }
+}
+
+async function load() {
+  try {
+    const me = await fetch("/api/me");
+    if (me.status === 401) {
+      return goToLogin();
+    }
+    const data = await me.json();
+    who.textContent = `Logged in as ${data.user.name} (${data.user.email})`;
+
+    const response = await fetch("/api/documents");
+    if (response.status === 401) {
+      return goToLogin();
+    }
+    showDocuments((await response.json()).documents);
+  } catch {
+    message.textContent = "Could not reach the server.";
+  }
+}
+
+document.getElementById("createForm").onsubmit = async (event) => {
+  event.preventDefault();
+  message.textContent = "";
+  try {
+    const response = await fetch("/api/documents", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: titleInput.value }),
+    });
+    if (response.status === 401) {
+      return goToLogin();
+    }
+    const data = await response.json();
+    if (response.ok) {
+      location.href = `/editor?doc=${encodeURIComponent(data.document.id)}`;
+    } else {
+      message.textContent = data.error || "Something went wrong.";
+    }
+  } catch {
+    message.textContent = "Could not reach the server.";
+  }
+};
+
+load();

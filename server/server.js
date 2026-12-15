@@ -3,9 +3,10 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, receiveOp, text } from "../core/crdt.js";
 import { app } from "./app.js";
 import { getSessionFromCookieHeader } from "./auth.js";
+import { DOC_ID_PATTERN } from "./documents-routes.js";
 import { sessionEvents } from "./events.js";
 import {
-  ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
+  getDocumentAccess, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
   deleteExpiredSessions,
 } from "../db/db.js";
 
@@ -15,7 +16,6 @@ const MAX_LETTERS_PER_DOC = 200000;
 const MAX_USER_ID_LENGTH = 64;
 const MAX_COUNTER = 1_000_000_000;
 const SNAPSHOT_EVERY = 500; // take a snapshot after this many saved ops
-const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const httpServer = http.createServer(app);
 
@@ -54,7 +54,6 @@ function openRoom(docId) {
 
   const earlierSaves = flushing.get(docId) || Promise.resolve();
   room.ready = earlierSaves
-    .then(() => ensureDocument(docId))
     .then(async () => {
       const started = Date.now();
 
@@ -169,8 +168,29 @@ httpServer.on("upgrade", async (request, socket, head) => {
     return refuse(socket, 401, "Unauthorized");
   }
 
+  // Which document, and may this user open it? (The server decides; a made-up or
+  // someone else's document looks the same: 404.)
+  const docId = new URL(request.url, "http://localhost").searchParams.get("doc");
+  if (!docId || !DOC_ID_PATTERN.test(docId)) {
+    console.log("refused: bad document name");
+    return refuse(socket, 404, "Not Found");
+  }
+  let access;
+  try {
+    access = await getDocumentAccess(docId, session.user.id);
+  } catch (error) {
+    console.log(`could not check document access: ${error.message}`);
+    return refuse(socket, 500, "Internal Server Error");
+  }
+  if (!access) {
+    console.log(`refused: ${session.user.email} has no access to "${docId}"`);
+    return refuse(socket, 404, "Not Found");
+  }
+
   wss.handleUpgrade(request, socket, head, (ws) => {
-    ws.session = session; // who this connection is, decided by the server
+    ws.session = session;   // who this connection is, decided by the server
+    ws.docId = docId;       // which document, already checked
+    ws.role = access.role;  // what they may do (Step 6 uses this)
     wss.emit("connection", ws, request);
   });
 });
@@ -201,17 +221,11 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
-wss.on("connection", async (socket, request) => {
-  const url = new URL(request.url, "http://localhost");
-  const docId = url.searchParams.get("doc") || "default";
+wss.on("connection", async (socket) => {
+  const docId = socket.docId;
 
   if (shuttingDown) {
     socket.close(1013, "server is restarting, try again");
-    return;
-  }
-
-  if (!DOC_ID_PATTERN.test(docId)) {
-    socket.close(1008, "bad document name");
     return;
   }
 

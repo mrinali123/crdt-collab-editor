@@ -43,13 +43,6 @@ async function withRetry(action) {
   }
 }
 
-export async function ensureDocument(docId) {
-  await pool.query(
-    "INSERT INTO documents (id) VALUES ($1) ON CONFLICT DO NOTHING",
-    [docId]
-  );
-}
-
 // Returns the new row's id: the op's place in the log.
 export async function saveOp(docId, op) {
   const result = await withRetry(() =>
@@ -150,4 +143,39 @@ export async function deleteAllSessionsOfUser(userId) {
 export async function deleteExpiredSessions() {
   const result = await pool.query("DELETE FROM sessions WHERE expires_at < now()");
   return result.rowCount;
+}
+
+// ---------- documents ----------
+
+// Creates a document owned by ownerId. Returns it, or null if the owner already has
+// `maxDocuments` of them (checked in the same statement as the insert).
+export async function createDocument(id, ownerId, title, maxDocuments) {
+  const result = await pool.query(
+    `INSERT INTO documents (id, owner_id, title)
+     SELECT $1, $2, $3
+      WHERE (SELECT count(*) FROM documents WHERE owner_id = $2) < $4
+     RETURNING id, title, created_at`,
+    [id, ownerId, title, maxDocuments]
+  );
+  return result.rows[0] || null;
+}
+
+// The documents this user owns, newest first.
+export async function listDocumentsOf(ownerId) {
+  const result = await pool.query(
+    "SELECT id, title, created_at FROM documents WHERE owner_id = $1 ORDER BY created_at DESC",
+    [ownerId]
+  );
+  return result.rows;
+}
+
+// What may this user do with this document? Returns { id, title, role } or null.
+// Right now only the owner has access; sharing (Step 6) will extend this one function.
+export async function getDocumentAccess(docId, userId) {
+  const result = await pool.query(
+    "SELECT id, title FROM documents WHERE id = $1 AND owner_id = $2",
+    [docId, userId]
+  );
+  const row = result.rows[0];
+  return row ? { id: row.id, title: row.title, role: "owner" } : null;
 }

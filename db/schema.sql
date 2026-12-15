@@ -11,12 +11,14 @@ CREATE TABLE IF NOT EXISTS ops (
 );
 
 CREATE INDEX IF NOT EXISTS ops_doc_id_idx ON ops (doc_id, id);
+
 CREATE TABLE IF NOT EXISTS snapshots (
   doc_id      TEXT PRIMARY KEY REFERENCES documents(id),
   up_to_op_id BIGINT NOT NULL,
   doc         JSONB NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
 CREATE TABLE IF NOT EXISTS users (
   id            BIGSERIAL PRIMARY KEY,
   email         TEXT NOT NULL UNIQUE,
@@ -33,3 +35,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+
+-- Step 5: documents belong to a user and have a title.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id BIGINT REFERENCES users(id);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT 'Untitled';
+CREATE INDEX IF NOT EXISTS documents_owner_idx ON documents (owner_id, created_at DESC);

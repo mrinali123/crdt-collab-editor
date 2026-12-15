@@ -2,6 +2,8 @@ import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { authRouter } from "./auth-routes.js";
+import { documentsRouter } from "./documents-routes.js";
+import { loadUser } from "./auth.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -20,10 +22,14 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: "10kb" }));
 
+// For every /api request: find out who is logged in (sets req.user), once.
+app.use("/api", loadUser);
 app.use("/api", authRouter);
+app.use("/api", documentsRouter);
 
 // Only these places are public. Everything else is a 404.
-app.get("/", (req, res) => res.sendFile(path.join(root, "client", "index.html")));
+app.get("/", (req, res) => res.sendFile(path.join(root, "client", "documents.html")));
+app.get("/editor", (req, res) => res.sendFile(path.join(root, "client", "index.html")));
 app.get("/core/crdt.js", (req, res) => res.sendFile(path.join(root, "core", "crdt.js")));
 app.use("/client", express.static(path.join(root, "client"), { index: false }));
 
