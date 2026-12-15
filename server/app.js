@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { authRouter } from "./auth-routes.js";
 import { documentsRouter } from "./documents-routes.js";
 import { loadUser } from "./auth.js";
+import { limitRequests, limits, clientIp } from "./ratelimit.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -21,6 +22,9 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: "10kb" }));
+
+// Cheapest check first: too many requests from one IP? Then answer 429 right away.
+app.use("/api", limitRequests(limits.api, clientIp));
 
 // For every /api request: find out who is logged in (sets req.user), once.
 app.use("/api", loadUser);

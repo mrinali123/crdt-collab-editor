@@ -30,8 +30,11 @@ function connect() {
     box.disabled = false;
   };
 
-  socket.onclose = async () => {
+  socket.onclose = async (event) => {
     box.disabled = true;
+    if (event.code === 4429) {
+      retryDelay = Math.max(retryDelay, 5000); // we were sending too much: wait before coming back
+    }
     // Did we lose the connection, or did our login / our access end?
     try {
       const me = await fetch("/api/me");

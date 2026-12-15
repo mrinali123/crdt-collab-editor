@@ -5,6 +5,7 @@ import {
   startSession, sessionCookieOptions, clearCookieOptions, SESSION_COOKIE,
   endSession, endAllSessions,
 } from "./auth.js";
+import { limitRequests, limits, clientIp, tooMany } from "./ratelimit.js";
 
 export const authRouter = Router();
 
@@ -27,7 +28,7 @@ function cleanName(value) {
   return name.length >= 1 && name.length <= 50 ? name : null;
 }
 
-authRouter.post("/register", async (req, res) => {
+authRouter.post("/register", limitRequests(limits.registerIp, clientIp), async (req, res) => {
   const { email: rawEmail, password: rawPassword, name: rawName } = req.body ?? {};
   const email = cleanEmail(rawEmail);
   const password = cleanPassword(rawPassword);
@@ -52,7 +53,7 @@ authRouter.post("/register", async (req, res) => {
   res.status(201).json({ user });
 });
 
-authRouter.post("/login", async (req, res) => {
+authRouter.post("/login", limitRequests(limits.loginIp, clientIp), async (req, res) => {
   const email = cleanEmail(req.body?.email);
   const password = cleanPassword(req.body?.password);
   const wrong = { error: "Wrong email or password." };
@@ -61,14 +62,23 @@ authRouter.post("/login", async (req, res) => {
     return res.status(401).json(wrong);
   }
 
+  // Too many FAILED tries for this email? Say so before doing any slow hashing.
+  const allowed = limits.loginFails.peek(email);
+  if (!allowed.allowed) {
+    return tooMany(res, allowed.retryAfterSeconds);
+  }
+
   const found = await findUserByEmail(email);
   if (!found || !found.password_hash) {
     await burnTimeLikeAPasswordCheck(password);
+    limits.loginFails.consume(email); // unknown emails count too, so attackers learn nothing
     return res.status(401).json(wrong); // same answer as a wrong password
   }
   if (!(await verifyPassword(password, found.password_hash))) {
+    limits.loginFails.consume(email);
     return res.status(401).json(wrong);
   }
+  limits.loginFails.reset(email); // a correct password clears the failures
 
   const token = await startSession(found.id);
   res.cookie(SESSION_COOKIE, token, sessionCookieOptions());

@@ -1,10 +1,13 @@
 import http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { createReplica, receiveOp, text } from "../core/crdt.js";
+import { createReplica, receiveOp } from "../core/crdt.js";
 import { app } from "./app.js";
 import { getSessionFromCookieHeader } from "./auth.js";
 import { DOC_ID_PATTERN } from "./documents-routes.js";
 import { sessionEvents, accessEvents } from "./events.js";
+import {
+  limits, clientIp, takeBlockedCounts, MAX_SOCKETS_PER_USER, MAX_STRIKES_PER_CONNECTION,
+} from "./ratelimit.js";
 import {
   getDocumentAccess, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
   deleteExpiredSessions,
@@ -29,6 +32,18 @@ const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastO
 const flushing = new Map();
 
 let shuttingDown = false;
+
+// How many sockets each user has open right now (userId -> count).
+const socketsOfUser = new Map();
+
+// A normal client never sends an invalid message. Count them; too many and we hang up.
+function strike(socket, reason) {
+  console.log(`rejected: ${reason}`);
+  socket.strikes = (socket.strikes || 0) + 1;
+  if (socket.strikes >= MAX_STRIKES_PER_CONNECTION) {
+    socket.close(4400, "too many invalid messages");
+  }
+}
 
 // Housekeeping: remove expired sessions now and then every hour.
 async function cleanUpSessions() {
@@ -151,6 +166,11 @@ function isOurOrigin(request) {
 httpServer.on("upgrade", async (request, socket, head) => {
   socket.on("error", () => {}); // a broken handshake must never crash the server
 
+  // Cheapest check first: too many connection attempts from this IP?
+  if (!limits.wsConnect.consume(clientIp(request)).allowed) {
+    return refuse(socket, 429, "Too Many Requests");
+  }
+
   if (!isOurOrigin(request)) {
     console.log("refused: wrong or missing Origin");
     return refuse(socket, 403, "Forbidden");
@@ -239,6 +259,22 @@ wss.on("connection", async (socket) => {
     return;
   }
 
+  const userKey = String(socket.session.user.id);
+  const openSockets = socketsOfUser.get(userKey) || 0;
+  if (openSockets >= MAX_SOCKETS_PER_USER) {
+    socket.close(4429, "too many open tabs");
+    return;
+  }
+  socketsOfUser.set(userKey, openSockets + 1);
+  socket.on("close", () => {
+    const left = (socketsOfUser.get(userKey) || 1) - 1;
+    if (left <= 0) {
+      socketsOfUser.delete(userKey);
+    } else {
+      socketsOfUser.set(userKey, left);
+    }
+  });
+
   let room = rooms.get(docId);
   if (!room) {
     room = openRoom(docId);
@@ -249,6 +285,16 @@ wss.on("connection", async (socket) => {
 
   // Listeners are attached right away (before any waiting), so no message is missed.
   socket.on("message", async (data) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      return; // already hanging up
+    }
+    // Too many edits from this user? Hang up (we never silently drop edits: the browser
+    // reconnects, syncs, and re-sends whatever the server is missing).
+    if (!limits.edits.consume(String(socket.session.user.id)).allowed) {
+      console.log(`rate limit: ${socket.session.user.email} is sending too many edits`);
+      socket.close(4429, "slow down");
+      return;
+    }
     try {
       await room.ready;
     } catch {
@@ -262,23 +308,19 @@ wss.on("connection", async (socket) => {
     try {
       op = JSON.parse(data.toString());
     } catch {
-      console.log("rejected: not valid JSON");
-      return;
+      return strike(socket, "not valid JSON");
     }
     if (!isValidOp(op)) {
-      console.log("rejected: bad op");
-      return;
+      return strike(socket, "bad op");
     }
     // Viewers may read, never write. The server enforces this; the greyed-out text box is only politeness.
     if (socket.role === "viewer") {
-      console.log(`rejected: viewer ${socket.session.user.email} tried to edit "${docId}"`);
-      return;
+      return strike(socket, `viewer ${socket.session.user.email} tried to edit "${docId}"`);
     }
     // A new letter's id must start with this user's own number (from the session),
     // so nobody can claim ids that belong to someone else.
     if (op.type === "insert" && !op.id[0].startsWith(`${socket.session.user.id}:`)) {
-      console.log(`rejected: letter id ${op.id[0]} does not belong to user ${socket.session.user.id}`);
-      return;
+      return strike(socket, `letter id ${op.id[0]} does not belong to user ${socket.session.user.id}`);
     }
     if (op.type === "insert" && room.replica.doc.length >= MAX_LETTERS_PER_DOC) {
       console.log("rejected: document is full");
@@ -290,8 +332,6 @@ wss.on("connection", async (socket) => {
     if (applied.length === 0) {
       return;
     }
-    console.log(`"${docId}" is now: "${text(room.replica)}"`);
-
     for (const appliedOp of applied) {
       saveInOrder(room, docId, appliedOp);
       const message = JSON.stringify(appliedOp);
@@ -392,6 +432,13 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 httpServer.listen(8080, () => {
   console.log("server listening on http://localhost:8080");
   cleanUpSessions();
+  // Once a minute: say if the rate limiters refused anything.
+  setInterval(() => {
+    const counts = takeBlockedCounts();
+    if (Object.keys(counts).length > 0) {
+      console.log(`rate limiting refused: ${JSON.stringify(counts)} (in the last minute)`);
+    }
+  }, 60 * 1000).unref();
   // unref: this timer alone never keeps the process alive
   setInterval(cleanUpSessions, 60 * 60 * 1000).unref();
 });

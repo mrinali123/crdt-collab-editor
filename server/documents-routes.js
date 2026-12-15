@@ -5,12 +5,15 @@ import {
   listMembers, setMember, removeMember, findUserByEmail,
 } from "../db/db.js";
 import { accessEvents } from "./events.js";
+import { limitRequests, limits } from "./ratelimit.js";
 
 export const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_TITLE_LENGTH = 100;
 const MAX_DOCUMENTS_PER_USER = 100;
 const MAX_MEMBERS_PER_DOCUMENT = 50;
 const SHAREABLE_ROLES = ["editor", "viewer"];
+
+const perUser = (req) => String(req.user.id);
 
 export const documentsRouter = Router();
 
@@ -23,7 +26,7 @@ documentsRouter.use((req, res, next) => {
 });
 
 // Create a document. The server picks the id: 16 random bytes, impossible to guess.
-documentsRouter.post("/documents", async (req, res) => {
+documentsRouter.post("/documents", limitRequests(limits.createDoc, perUser), async (req, res) => {
   let title = req.body?.title;
   if (title === undefined || title === null || (typeof title === "string" && title.trim() === "")) {
     title = "Untitled";
@@ -92,7 +95,7 @@ documentsRouter.get("/documents/:id/members", async (req, res) => {
 });
 
 // Add someone by email, or change their role.
-documentsRouter.put("/documents/:id/members", async (req, res) => {
+documentsRouter.put("/documents/:id/members", limitRequests(limits.share, perUser), async (req, res) => {
   const access = await accessOr404(req, res, { ownerOnly: true });
   if (!access) return;
 
@@ -124,7 +127,7 @@ documentsRouter.put("/documents/:id/members", async (req, res) => {
   res.json({ member: { userId: String(person.id), email: person.email, name: person.name, role } });
 });
 
-documentsRouter.delete("/documents/:id/members/:userId", async (req, res) => {
+documentsRouter.delete("/documents/:id/members/:userId", limitRequests(limits.share, perUser), async (req, res) => {
   const access = await accessOr404(req, res, { ownerOnly: true });
   if (!access) return;
   if (!/^[0-9]{1,18}$/.test(req.params.userId)) {
