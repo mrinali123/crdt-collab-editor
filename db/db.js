@@ -97,3 +97,39 @@ export async function saveSnapshot(docId, upToOpId, doc) {
 export async function closeDatabase() {
   await pool.end();
 }
+// ---------- users and sessions ----------
+
+// Returns the new user, or throws an error with code "23505" if the email is taken.
+export async function createUser(email, name, passwordHash) {
+  const result = await pool.query(
+    "INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3) RETURNING id, email, name",
+    [email, name, passwordHash]
+  );
+  return result.rows[0];
+}
+
+export async function findUserByEmail(email) {
+  const result = await pool.query(
+    "SELECT id, email, name, password_hash FROM users WHERE email = $1",
+    [email]
+  );
+  return result.rows[0] || null;
+}
+
+export async function createSession(tokenHash, userId, expiresAt) {
+  await pool.query(
+    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+    [tokenHash, userId, expiresAt]
+  );
+}
+
+// The user a session token belongs to, or null if it is unknown or expired.
+export async function findUserBySession(tokenHash) {
+  const result = await pool.query(
+    `SELECT u.id, u.email, u.name
+       FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = $1 AND s.expires_at > now()`,
+    [tokenHash]
+  );
+  return result.rows[0] || null;
+}

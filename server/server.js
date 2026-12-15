@@ -1,7 +1,7 @@
 import http from "node:http";
-import { readFile } from "node:fs/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, receiveOp, text } from "../core/crdt.js";
+import { app } from "./app.js";
 import {
   ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
 } from "../db/db.js";
@@ -14,32 +14,7 @@ const MAX_COUNTER = 1_000_000_000;
 const SNAPSHOT_EVERY = 500; // take a snapshot after this many saved ops
 const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
-// Only these exact URLs can be downloaded. Everything else is a 404.
-const FILES = {
-  "/": { path: "client/index.html", type: "text/html" },
-  "/client/app.js": { path: "client/app.js", type: "text/javascript" },
-  "/core/crdt.js": { path: "core/crdt.js", type: "text/javascript" },
-};
-
-const httpServer = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url, "http://localhost").pathname;
-  const file = FILES[pathname];
-  if (!file) {
-    res.writeHead(404);
-    res.end("not found");
-    return;
-  }
-  try {
-    const content = await readFile(new URL("../" + file.path, import.meta.url));
-    res.writeHead(200, { "Content-Type": file.type });
-    res.end(content);
-  } catch (error) {
-    // Without this, a failed file read would crash the whole server.
-    console.log(`could not serve ${pathname}: ${error.message}`);
-    res.writeHead(500);
-    res.end("server error");
-  }
-});
+const httpServer = http.createServer(app);
 
 const wss = new WebSocketServer({ server: httpServer, maxPayload: MAX_MESSAGE_BYTES });
 const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastOpId, opsSinceSnapshot }
