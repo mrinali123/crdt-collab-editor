@@ -56,5 +56,6 @@ and snapshot upload (not yet verified).
    batch in flight instead of tens of seconds of typing.
 3. Opening a large document is quadratic: 4.75 s for 20,000 letters (next: step 3).
 4. Per-op latency grows with document size (6-8 ms at 20,000 letters vs about 1 ms empty).
-5. Still open: a crash can lose the ops in the batch in flight (fully closing this needs the
-   server to confirm saves to the client).
+5. Graceful shutdown now completes (verified: "all saved, bye" right after a load test).
+   Still open: a crash can lose the ops in the batch in flight (fully closing this needs
+   the server to confirm saves to the client).
