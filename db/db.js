@@ -1,7 +1,8 @@
 import pg from "pg";
+import { log } from "../server/log.js";
 
 if (!process.env.DATABASE_URL) {
-  console.log("DATABASE_URL is not set. Start the server with: npm start");
+  log.fatal("config_missing", { name: "DATABASE_URL", hint: "start the server with: npm start" });
   process.exit(1);
 }
 
@@ -10,7 +11,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 // An idle connection can fail (for example if the database restarts).
 // Without this handler, that error would crash the whole server.
 pool.on("error", (error) => {
-  console.log(`database connection error: ${error.message}`);
+  log.error("db_pool_error", { error });
 });
 
 // Errors that are worth trying again (the database is restarting, the network blipped).
@@ -82,7 +83,9 @@ export async function loadSnapshot(docId) {
 }
 
 // Keep only the newest snapshot per document (never go backwards).
+// Returns the size of the saved snapshot in bytes.
 export async function saveSnapshot(docId, upToOpId, doc) {
+  const json = JSON.stringify(doc);
   await withRetry(() =>
     pool.query(
       `INSERT INTO snapshots (doc_id, up_to_op_id, doc)
@@ -90,9 +93,29 @@ export async function saveSnapshot(docId, upToOpId, doc) {
        ON CONFLICT (doc_id) DO UPDATE
          SET up_to_op_id = EXCLUDED.up_to_op_id, doc = EXCLUDED.doc, created_at = now()
          WHERE snapshots.up_to_op_id < EXCLUDED.up_to_op_id`,
-      [docId, upToOpId, JSON.stringify(doc)]
+      [docId, upToOpId, json]
     )
   );
+  return Buffer.byteLength(json);
+}
+
+// Is the database reachable right now? Resolves if it answers in time, otherwise throws.
+// (Used by /readyz. The timer matters: with all connections busy, a plain query would just wait.)
+export async function ping(timeoutMs = 2000) {
+  let timer;
+  const tooSlow = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("database did not answer in time")), timeoutMs);
+  });
+  try {
+    await Promise.race([pool.query("SELECT 1"), tooSlow]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// How busy is the connection pool? (Shown at /metrics.)
+export function poolStats() {
+  return { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
 }
 
 // Close all database connections (used when the server shuts down).

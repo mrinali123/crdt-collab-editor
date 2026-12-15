@@ -2,10 +2,12 @@
 // that holds up to `burst` tokens and gets `refillPerSecond` new tokens every second.
 // An action costs one token; with an empty bucket the action is refused.
 
+import { log } from "./log.js";
+
 // Development switch: RATE_LIMITS=off in .env turns every limit off. Never use it when deployed.
 const DISABLED = process.env.RATE_LIMITS === "off";
 if (DISABLED) {
-  console.log("WARNING: RATE LIMITING IS OFF (RATE_LIMITS=off). Do not run like this in production.");
+  log.warn("rate_limits_off", { warning: "RATE_LIMITS=off: do not run like this in production" });
 }
 
 const allLimiters = [];
@@ -18,6 +20,7 @@ export class TokenBucketLimiter {
     this.maxKeys = maxKeys;
     this.buckets = new Map(); // key -> { tokens, updated }
     this.blocked = 0;         // how many actions were refused since the last report
+    this.blockedTotal = 0;    // how many were refused since the server started (for /metrics)
     allLimiters.push(this);
   }
 
@@ -55,6 +58,7 @@ export class TokenBucketLimiter {
       return { allowed: true, retryAfterSeconds: 0 };
     }
     this.blocked++;
+    this.blockedTotal++;
     return { allowed: false, retryAfterSeconds: this.#secondsUntil(cost, bucket) };
   }
 
@@ -66,6 +70,7 @@ export class TokenBucketLimiter {
       return { allowed: true, retryAfterSeconds: 0 };
     }
     this.blocked++;
+    this.blockedTotal++;
     return { allowed: false, retryAfterSeconds: this.#secondsUntil(1, bucket) };
   }
 
@@ -101,6 +106,11 @@ export function takeBlockedCounts() {
     }
   }
   return counts;
+}
+
+// For /metrics: how many actions each limiter has refused since the server started.
+export function limiterStats() {
+  return allLimiters.map((limiter) => ({ name: limiter.name, refused: limiter.blockedTotal }));
 }
 
 // ---------- who is this client? ----------

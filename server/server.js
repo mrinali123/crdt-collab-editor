@@ -1,16 +1,18 @@
 import http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, receiveOp } from "../core/crdt.js";
-import { app } from "./app.js";
+import { app, metricsAreEnabled } from "./app.js";
+import { log } from "./log.js";
+import { m, gauge, closeCodeLabel } from "./metrics.js";
 import { getSessionFromCookieHeader } from "./auth.js";
 import { DOC_ID_PATTERN } from "./documents-routes.js";
 import { sessionEvents, accessEvents } from "./events.js";
 import {
-  limits, clientIp, takeBlockedCounts, MAX_SOCKETS_PER_USER, MAX_STRIKES_PER_CONNECTION,
+  limits, limiterStats, clientIp, takeBlockedCounts, MAX_SOCKETS_PER_USER, MAX_STRIKES_PER_CONNECTION,
 } from "./ratelimit.js";
 import {
   getDocumentAccess, saveOps, isTemporary, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
-  deleteExpiredSessions,
+  deleteExpiredSessions, poolStats,
 } from "../db/db.js";
 
 // Limits, so one bad client cannot eat the server's memory.
@@ -27,20 +29,26 @@ const httpServer = http.createServer(app);
 // noServer: we check who is connecting ourselves (see the "upgrade" handler below)
 // before handing the connection to the ws library.
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
-const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, unsaved, draining, lastOpId, opsSinceSnapshot }
+const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, unsaved, inFlight, draining, lastOpId, opsSinceSnapshot }
+
+// Rooms that still have ops waiting to be written (this includes rooms already closed).
+const savers = new Set();
 
 // Saves of a room that just closed and may still be writing, per document.
 // A new room for the same document waits for these before it loads.
 const flushing = new Map();
 
 let shuttingDown = false;
+app.locals.isShuttingDown = () => shuttingDown;
 
 // How many sockets each user has open right now (userId -> count).
 const socketsOfUser = new Map();
 
 // A normal client never sends an invalid message. Count them; too many and we hang up.
-function strike(socket, reason) {
-  console.log(`rejected: ${reason}`);
+// `kind` is one of a small fixed set (it becomes a metric label), `extra` holds details for the log.
+function strike(socket, kind, extra = {}) {
+  log.warn("ws_strike", { kind, user: socket.session.user.id, doc: socket.docId, ...extra });
+  m.wsStrikes.inc({ kind });
   socket.strikes = (socket.strikes || 0) + 1;
   if (socket.strikes >= MAX_STRIKES_PER_CONNECTION) {
     socket.close(4400, "too many invalid messages");
@@ -75,10 +83,10 @@ async function cleanUpSessions() {
   try {
     const removed = await deleteExpiredSessions();
     if (removed > 0) {
-      console.log(`removed ${removed} expired sessions`);
+      log.info("sessions_cleaned", { count: removed });
     }
   } catch (error) {
-    console.log(`session cleanup failed: ${error.message}`);
+    log.error("session_cleanup_failed", { error });
   }
 }
 
@@ -89,6 +97,7 @@ function openRoom(docId) {
     ready: null,
     saveQueue: null,
     unsaved: [],           // ops waiting to be written to the database, oldest first
+    inFlight: 0,           // how many ops are being written right now
     draining: false,       // true while a writer is running for this room
     lastOpId: null,        // position of the newest op in the saved log
     opsSinceSnapshot: 0,
@@ -117,9 +126,9 @@ function openRoom(docId) {
       }
       room.opsSinceSnapshot = rows.length;
 
-      console.log(
-        `loaded "${docId}": snapshot of ${snapshotLetters} letters + ${rows.length} ops in ${Date.now() - started} ms`
-      );
+      const ms = Date.now() - started;
+      m.roomLoadMs.observe(ms);
+      log.info("room_loaded", { doc: docId, snapshotLetters, opsReplayed: rows.length, ms });
     });
 
   // New saves only start once loading has finished.
@@ -132,8 +141,13 @@ async function takeSnapshot(room, docId) {
   if (room.lastOpId === null || room.opsSinceSnapshot === 0) {
     return;
   }
-  await saveSnapshot(docId, room.lastOpId, room.replica.doc);
+  const started = Date.now();
+  const bytes = await saveSnapshot(docId, room.lastOpId, room.replica.doc);
   room.opsSinceSnapshot = 0;
+  const ms = Date.now() - started;
+  m.snapshotMs.observe(ms);
+  m.snapshotBytes.observe(bytes);
+  log.debug("snapshot_saved", { doc: docId, letters: room.replica.doc.length, bytes, ms });
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -148,6 +162,7 @@ function saveInOrder(room, docId, op) {
     return; // the writer that is already running will pick this op up
   }
   room.draining = true;
+  savers.add(room);
   room.saveQueue = room.saveQueue.then(() => drain(room, docId));
 }
 
@@ -155,19 +170,29 @@ async function drain(room, docId) {
   let failures = 0;
   while (room.unsaved.length > 0) {
     const batch = room.unsaved.splice(0, MAX_BATCH);
+    room.inFlight = batch.length;
+    const started = Date.now();
     try {
       room.lastOpId = await saveOps(docId, batch);
+      room.inFlight = 0;
       failures = 0;
       room.opsSinceSnapshot += batch.length;
+      m.opsSaved.inc({}, batch.length);
+      m.saveBatchSize.observe(batch.length);
+      m.saveMs.observe(Date.now() - started);
     } catch (error) {
+      room.inFlight = 0;
       failures++;
-      if (isTemporary(error) && failures < MAX_SAVE_ATTEMPTS && !shuttingDown) {
+      const temporary = isTemporary(error);
+      m.saveFailures.inc({ kind: temporary ? "temporary" : "permanent" });
+      if (temporary && failures < MAX_SAVE_ATTEMPTS && !shuttingDown) {
         // The database is having a bad moment: keep the ops (at the front, to keep the order) and try again.
         room.unsaved.unshift(...batch);
-        console.log(`could not save ${batch.length} ops for "${docId}" (${error.message}), trying again`);
+        log.warn("save_retry", { doc: docId, ops: batch.length, attempt: failures, error });
         await sleep(2000 * failures);
       } else {
-        console.log(`LOST ${batch.length} ops for "${docId}": ${error.message}`);
+        m.opsLost.inc({}, batch.length);
+        log.error("ops_lost", { doc: docId, ops: batch.length, temporary, error });
         failures = 0;
       }
       continue;
@@ -176,12 +201,22 @@ async function drain(room, docId) {
       try {
         await takeSnapshot(room, docId);
       } catch (error) {
-        console.log(`could not snapshot "${docId}": ${error.message}`);
+        log.error("snapshot_failed", { doc: docId, error });
       }
     }
   }
-  // No await between the check above and this line, so no op can slip in between.
+  // No await between the check above and these lines, so no op can slip in between.
   room.draining = false;
+  savers.delete(room);
+}
+
+// Ops accepted from clients but not yet safely in the database (what a crash right now would lose).
+function unsavedOps() {
+  let total = 0;
+  for (const room of savers) {
+    total += room.unsaved.length + room.inFlight;
+  }
+  return total;
 }
 
 function isValidId(id) {
@@ -228,11 +263,13 @@ httpServer.on("upgrade", async (request, socket, head) => {
 
   // Cheapest check first: too many connection attempts from this IP?
   if (!limits.wsConnect.consume(clientIp(request)).allowed) {
+    m.wsRefused.inc({ reason: "rate_limited" });
     return refuse(socket, 429, "Too Many Requests");
   }
 
   if (!isOurOrigin(request)) {
-    console.log("refused: wrong or missing Origin");
+    log.warn("ws_refused", { reason: "bad_origin", ip: clientIp(request) });
+    m.wsRefused.inc({ reason: "bad_origin" });
     return refuse(socket, 403, "Forbidden");
   }
 
@@ -240,11 +277,13 @@ httpServer.on("upgrade", async (request, socket, head) => {
   try {
     session = await getSessionFromCookieHeader(request.headers.cookie);
   } catch (error) {
-    console.log(`could not check session: ${error.message}`);
+    log.error("ws_session_check_failed", { error });
+    m.wsRefused.inc({ reason: "error" });
     return refuse(socket, 500, "Internal Server Error");
   }
   if (!session) {
-    console.log("refused: not logged in");
+    log.info("ws_refused", { reason: "not_logged_in" });
+    m.wsRefused.inc({ reason: "not_logged_in" });
     return refuse(socket, 401, "Unauthorized");
   }
 
@@ -252,18 +291,21 @@ httpServer.on("upgrade", async (request, socket, head) => {
   // someone else's document looks the same: 404.)
   const docId = new URL(request.url, "http://localhost").searchParams.get("doc");
   if (!docId || !DOC_ID_PATTERN.test(docId)) {
-    console.log("refused: bad document name");
+    log.info("ws_refused", { reason: "bad_document", user: session.user.id });
+    m.wsRefused.inc({ reason: "bad_document" });
     return refuse(socket, 404, "Not Found");
   }
   let access;
   try {
     access = await getDocumentAccess(docId, session.user.id);
   } catch (error) {
-    console.log(`could not check document access: ${error.message}`);
+    log.error("ws_access_check_failed", { doc: docId, error });
+    m.wsRefused.inc({ reason: "error" });
     return refuse(socket, 500, "Internal Server Error");
   }
   if (!access) {
-    console.log(`refused: ${session.user.email} has no access to "${docId}"`);
+    log.info("ws_refused", { reason: "no_access", user: session.user.id, doc: docId });
+    m.wsRefused.inc({ reason: "no_access" });
     return refuse(socket, 404, "Not Found");
   }
 
@@ -313,6 +355,7 @@ setInterval(() => {
 
 wss.on("connection", async (socket) => {
   const docId = socket.docId;
+  socket.on("close", (code) => m.wsClosed.inc({ code: closeCodeLabel(code) }));
 
   if (shuttingDown) {
     socket.close(1013, "server is restarting, try again");
@@ -344,7 +387,8 @@ wss.on("connection", async (socket) => {
   socket.presenceKey = String(nextPresenceKey++); // an anonymous label for this one connection
   socket.cursor = undefined; // unknown until the page sends its first cursor position
   socket.announced = false; // becomes true once the snapshot (and the list of people) went out
-  console.log(`${socket.session.user.email} joined "${docId}" (${room.sockets.size} in room)`);
+  m.wsJoined.inc();
+  log.info("ws_joined", { doc: docId, user: socket.session.user.id, role: socket.role, inRoom: room.sockets.size });
 
   // Listeners are attached right away (before any waiting), so no message is missed.
   socket.on("message", async (data) => {
@@ -366,7 +410,7 @@ wss.on("connection", async (socket) => {
     // reconnects, syncs, and re-sends whatever the server is missing).
     const bucket = isCursor ? limits.presence : limits.edits;
     if (!bucket.consume(String(socket.session.user.id)).allowed) {
-      console.log(`rate limit: ${socket.session.user.email} is sending too many ${isCursor ? "cursor updates" : "edits"}`);
+      log.warn("ws_rate_limited", { user: socket.session.user.id, doc: docId, kind: isCursor ? "cursor" : "edits" });
       socket.close(4429, "slow down");
       return;
     }
@@ -380,7 +424,7 @@ wss.on("connection", async (socket) => {
     }
 
     if (parseFailed) {
-      return strike(socket, "not valid JSON");
+      return strike(socket, "bad_json");
     }
 
     // Cursor move: allowed for every role (viewers may show where they are reading).
@@ -390,7 +434,7 @@ wss.on("connection", async (socket) => {
         return; // the snapshot has not even been sent yet; a real page waits for it
       }
       if (!(op.at === null || isValidId(op.at))) {
-        return strike(socket, "bad cursor");
+        return strike(socket, "bad_cursor");
       }
       socket.cursor = op.at;
       sendToOthers(room, socket, { type: "presence", ...presenceOf(socket) });
@@ -398,19 +442,19 @@ wss.on("connection", async (socket) => {
     }
 
     if (!isValidOp(op)) {
-      return strike(socket, "bad op");
+      return strike(socket, "bad_op");
     }
     // Viewers may read, never write. The server enforces this; the greyed-out text box is only politeness.
     if (socket.role === "viewer") {
-      return strike(socket, `viewer ${socket.session.user.email} tried to edit "${docId}"`);
+      return strike(socket, "viewer_edit");
     }
     // A new letter's id must start with this user's own number (from the session),
     // so nobody can claim ids that belong to someone else.
     if (op.type === "insert" && !op.id[0].startsWith(`${socket.session.user.id}:`)) {
-      return strike(socket, `letter id ${op.id[0]} does not belong to user ${socket.session.user.id}`);
+      return strike(socket, "foreign_id", { claimedOwner: op.id[0] });
     }
     if (op.type === "insert" && room.replica.doc.length >= MAX_LETTERS_PER_DOC) {
-      console.log("rejected: document is full");
+      log.warn("doc_full", { doc: docId, letters: room.replica.doc.length });
       return;
     }
 
@@ -419,6 +463,7 @@ wss.on("connection", async (socket) => {
     if (applied.length === 0) {
       return;
     }
+    m.opsReceived.inc({}, applied.length);
     for (const appliedOp of applied) {
       saveInOrder(room, docId, appliedOp);
       const message = JSON.stringify(appliedOp);
@@ -432,7 +477,7 @@ wss.on("connection", async (socket) => {
 
   // Without this, one bad message (e.g. too big) would crash the whole server.
   socket.on("error", (error) => {
-    console.log(`socket error: ${error.message}`);
+    log.warn("ws_error", { doc: docId, error });
   });
 
   socket.on("close", () => {
@@ -446,7 +491,7 @@ wss.on("connection", async (socket) => {
       room.saveQueue = room.saveQueue
         .then(() => takeSnapshot(room, docId))
         .catch((error) => {
-          console.log(`could not snapshot "${docId}": ${error.message}`);
+          log.error("snapshot_failed", { doc: docId, error });
         });
       // Remember the saves still being written, so the next room waits for them.
       const pending = room.saveQueue;
@@ -457,13 +502,13 @@ wss.on("connection", async (socket) => {
         }
       });
     }
-    console.log(`client left "${docId}"`);
+    log.info("ws_left", { doc: docId, user: socket.session.user.id, inRoom: room.sockets.size });
   });
 
   try {
     await room.ready;
   } catch (error) {
-    console.log(`could not load "${docId}": ${error.message}`);
+    log.error("room_load_failed", { doc: docId, error });
     if (rooms.get(docId) === room) {
       rooms.delete(docId);
     }
@@ -487,11 +532,11 @@ async function shutdown(signal) {
     return;
   }
   shuttingDown = true;
-  console.log(`${signal} received: shutting down...`);
+  log.info("shutdown_started", { signal, unsavedOps: unsavedOps() });
 
   // If something gets stuck, give up after 10 seconds instead of hanging forever.
   setTimeout(() => {
-    console.log("shutdown took too long, exiting anyway");
+    log.error("shutdown_timeout", { unsavedOps: unsavedOps(), note: "these ops are lost" });
     process.exit(1);
   }, 10000).unref();
 
@@ -506,7 +551,7 @@ async function shutdown(signal) {
     room.saveQueue = room.saveQueue
       .then(() => takeSnapshot(room, docId))
       .catch((error) => {
-        console.log(`could not snapshot "${docId}": ${error.message}`);
+        log.error("snapshot_failed", { doc: docId, error });
       });
   }
 
@@ -517,21 +562,62 @@ async function shutdown(signal) {
   await Promise.all(unfinished);
 
   await closeDatabase();
-  console.log("all saved, bye");
+  log.info("shutdown_complete");
   process.exit(0);
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
+// A bug that nothing caught: say so (with the stack), then exit non-zero so the hosting
+// platform restarts us. Carrying on after an unknown error could hide corrupted state.
+process.on("uncaughtException", (error) => {
+  log.fatal("uncaught_exception", { error, stack: error.stack });
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason) => {
+  log.fatal("unhandled_rejection", {
+    error: reason instanceof Error ? reason : String(reason),
+    stack: reason instanceof Error ? reason.stack : undefined,
+  });
+  process.exit(1);
+});
+
+// ---------- numbers for /metrics that are read at the moment someone asks ----------
+gauge("collab_open_rooms", "Documents currently open", () => rooms.size);
+gauge("collab_open_sockets", "WebSocket connections open right now", () => wss.clients.size);
+gauge("collab_unsaved_ops", "Ops accepted but not yet in the database (lost if the server crashes now)", unsavedOps);
+gauge("collab_letters", "Letters in open documents, including deleted ones", () => {
+  let total = 0;
+  for (const room of rooms.values()) total += room.replica.doc.length;
+  return total;
+});
+gauge("collab_tombstones", "Deleted letters kept in open documents", () => {
+  let total = 0;
+  for (const room of rooms.values()) {
+    for (const letter of room.replica.doc) if (letter.deleted) total++;
+  }
+  return total;
+});
+gauge("collab_db_pool_connections", "Database connections by state", () => {
+  const stats = poolStats();
+  return Object.entries(stats).map(([state, value]) => ({ labels: { state }, value }));
+});
+gauge(
+  "collab_rate_limit_refused_total",
+  "Actions refused by each rate limiter since the server started",
+  () => limiterStats().map(({ name, refused }) => ({ labels: { limiter: name }, value: refused })),
+  "counter"
+);
+
 httpServer.listen(8080, () => {
-  console.log("server listening on http://localhost:8080");
+  log.info("server_started", { port: 8080, metrics: metricsAreEnabled, logFormat: process.env.LOG_FORMAT || (process.env.NODE_ENV === "production" ? "json" : "pretty") });
   cleanUpSessions();
   // Once a minute: say if the rate limiters refused anything.
   setInterval(() => {
     const counts = takeBlockedCounts();
     if (Object.keys(counts).length > 0) {
-      console.log(`rate limiting refused: ${JSON.stringify(counts)} (in the last minute)`);
+      log.warn("rate_limit_refusals", { lastMinute: counts });
     }
   }, 60 * 1000).unref();
   // unref: this timer alone never keeps the process alive
