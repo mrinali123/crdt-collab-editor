@@ -1,6 +1,8 @@
 import { randomBytes, scrypt, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { createSession, findUserBySession } from "../db/db.js";
+import {
+  createSession, findUserBySession, deleteSession, deleteAllSessionsOfUser,
+} from "../db/db.js";
 
 const scryptAsync = promisify(scrypt);
 
@@ -77,6 +79,19 @@ export async function getUserFromCookieHeader(cookieHeader) {
   return findUserBySession(hashToken(token));
 }
 
+// Log out this browser: kill its session on the server.
+export async function endSession(cookieHeader) {
+  const token = readCookie(cookieHeader, SESSION_COOKIE);
+  if (token) {
+    await deleteSession(hashToken(token));
+  }
+}
+
+// Log out everywhere: kill every session of this user.
+export async function endAllSessions(userId) {
+  return deleteAllSessionsOfUser(userId);
+}
+
 // Express middleware: sets req.user to the logged-in user, or null.
 export async function loadUser(req, res, next) {
   req.user = await getUserFromCookieHeader(req.headers.cookie);
@@ -91,4 +106,10 @@ export function sessionCookieOptions() {
     maxAge: SESSION_DAYS * 24 * 60 * 60 * 1000,
     path: "/",
   };
+}
+
+// Options for removing the cookie: must match path/flags used when it was set.
+export function clearCookieOptions() {
+  const { maxAge, ...rest } = sessionCookieOptions();
+  return rest;
 }

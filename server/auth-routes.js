@@ -2,7 +2,8 @@ import { Router } from "express";
 import { createUser, findUserByEmail } from "../db/db.js";
 import {
   hashPassword, verifyPassword, burnTimeLikeAPasswordCheck,
-  startSession, loadUser, sessionCookieOptions, SESSION_COOKIE,
+  startSession, loadUser, sessionCookieOptions, clearCookieOptions, SESSION_COOKIE,
+  endSession, endAllSessions,
 } from "./auth.js";
 
 export const authRouter = Router();
@@ -80,4 +81,19 @@ authRouter.get("/me", (req, res) => {
     return res.status(401).json({ error: "Not logged in." });
   }
   res.json({ user: req.user });
+});
+
+authRouter.post("/logout", async (req, res) => {
+  await endSession(req.headers.cookie);
+  res.clearCookie(SESSION_COOKIE, clearCookieOptions());
+  res.json({ ok: true });
+});
+
+authRouter.post("/logout-all", async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: "Not logged in." });
+  }
+  const count = await endAllSessions(req.user.id);
+  res.clearCookie(SESSION_COOKIE, clearCookieOptions());
+  res.json({ ok: true, sessionsEnded: count });
 });

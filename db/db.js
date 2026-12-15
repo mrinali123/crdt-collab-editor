@@ -133,3 +133,19 @@ export async function findUserBySession(tokenHash) {
   );
   return result.rows[0] || null;
 }
+// Log out: remove one session.
+export async function deleteSession(tokenHash) {
+  await pool.query("DELETE FROM sessions WHERE token_hash = $1", [tokenHash]);
+}
+
+// Log out everywhere: remove every session of one user. Returns how many were removed.
+export async function deleteAllSessionsOfUser(userId) {
+  const result = await pool.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+  return result.rowCount;
+}
+
+// Housekeeping: remove sessions that have already expired. Returns how many.
+export async function deleteExpiredSessions() {
+  const result = await pool.query("DELETE FROM sessions WHERE expires_at < now()");
+  return result.rowCount;
+}

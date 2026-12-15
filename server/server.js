@@ -4,6 +4,7 @@ import { createReplica, receiveOp, text } from "../core/crdt.js";
 import { app } from "./app.js";
 import {
   ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
+  deleteExpiredSessions,
 } from "../db/db.js";
 
 // Limits, so one bad client cannot eat the server's memory.
@@ -24,6 +25,18 @@ const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastO
 const flushing = new Map();
 
 let shuttingDown = false;
+
+// Housekeeping: remove expired sessions now and then every hour.
+async function cleanUpSessions() {
+  try {
+    const removed = await deleteExpiredSessions();
+    if (removed > 0) {
+      console.log(`removed ${removed} expired sessions`);
+    }
+  } catch (error) {
+    console.log(`session cleanup failed: ${error.message}`);
+  }
+}
 
 function openRoom(docId) {
   const room = {
@@ -267,4 +280,7 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 httpServer.listen(8080, () => {
   console.log("server listening on http://localhost:8080");
+  cleanUpSessions();
+  // unref: this timer alone never keeps the process alive
+  setInterval(cleanUpSessions, 60 * 60 * 1000).unref();
 });

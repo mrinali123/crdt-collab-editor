@@ -9,6 +9,7 @@ const replica = createReplica(userId);
 
 const box = document.getElementById("box");
 const status = document.getElementById("status");
+const who = document.getElementById("who");
 
 let ws = null;
 let retryDelay = 500;
@@ -67,4 +68,31 @@ box.addEventListener("input", () => {
   // sent automatically after reconnecting (via mergeSnapshot).
 });
 
-connect();
+// ---- who is logged in? (the server decides; the page just asks)
+async function logOut(path) {
+  try {
+    await fetch(path, { method: "POST" });
+  } finally {
+    location.href = "/client/login.html";
+  }
+}
+document.getElementById("logout").onclick = () => logOut("/api/logout");
+document.getElementById("logoutAll").onclick = () => logOut("/api/logout-all");
+
+async function start() {
+  try {
+    const response = await fetch("/api/me");
+    if (response.status === 401) {
+      location.href = "/client/login.html";
+      return;
+    }
+    const data = await response.json();
+    who.textContent = `Logged in as ${data.user.name} (${data.user.email})`;
+  } catch {
+    status.textContent = "could not reach the server";
+    return;
+  }
+  connect();
+}
+
+start();
