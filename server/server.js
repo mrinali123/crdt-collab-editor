@@ -45,6 +45,29 @@ function strike(socket, reason) {
   }
 }
 
+// ---- presence (who is here, where their cursor is) ----
+// Presence is temporary: it lives only in memory, is never saved, and is not a CRDT op.
+// Everything about WHO it is comes from the session; the client only says where its cursor is.
+let nextPresenceKey = 1;
+
+function presenceOf(socket) {
+  return {
+    key: socket.presenceKey,
+    user: String(socket.session.user.id),
+    name: socket.session.user.name,
+    at: socket.cursor, // letter id just before the cursor, null = start of text, missing = not known yet
+  };
+}
+
+function sendToOthers(room, socket, message) {
+  const text = JSON.stringify(message);
+  for (const other of room.sockets) {
+    if (other !== socket && other.readyState === WebSocket.OPEN) {
+      other.send(text);
+    }
+  }
+}
+
 // Housekeeping: remove expired sessions now and then every hour.
 async function cleanUpSessions() {
   try {
@@ -281,6 +304,9 @@ wss.on("connection", async (socket) => {
     rooms.set(docId, room);
   }
   room.sockets.add(socket);
+  socket.presenceKey = String(nextPresenceKey++); // an anonymous label for this one connection
+  socket.cursor = undefined; // unknown until the page sends its first cursor position
+  socket.announced = false; // becomes true once the snapshot (and the list of people) went out
   console.log(`${socket.session.user.email} joined "${docId}" (${room.sockets.size} in room)`);
 
   // Listeners are attached right away (before any waiting), so no message is missed.
@@ -288,10 +314,22 @@ wss.on("connection", async (socket) => {
     if (socket.readyState !== WebSocket.OPEN) {
       return; // already hanging up
     }
-    // Too many edits from this user? Hang up (we never silently drop edits: the browser
+    // Messages are at most 1 KB (maxPayload), so parsing is cheap. We need the type to
+    // know which rate limit applies: cursor moves and edits have separate budgets.
+    let op = null;
+    let parseFailed = false;
+    try {
+      op = JSON.parse(data.toString());
+    } catch {
+      parseFailed = true;
+    }
+    const isCursor = !parseFailed && op !== null && typeof op === "object" && op.type === "cursor";
+
+    // Too many messages from this user? Hang up (we never silently drop edits: the browser
     // reconnects, syncs, and re-sends whatever the server is missing).
-    if (!limits.edits.consume(String(socket.session.user.id)).allowed) {
-      console.log(`rate limit: ${socket.session.user.email} is sending too many edits`);
+    const bucket = isCursor ? limits.presence : limits.edits;
+    if (!bucket.consume(String(socket.session.user.id)).allowed) {
+      console.log(`rate limit: ${socket.session.user.email} is sending too many ${isCursor ? "cursor updates" : "edits"}`);
       socket.close(4429, "slow down");
       return;
     }
@@ -304,12 +342,24 @@ wss.on("connection", async (socket) => {
       return; // ops that arrive now are not lost: the browser still has them and re-sends them later
     }
 
-    let op;
-    try {
-      op = JSON.parse(data.toString());
-    } catch {
+    if (parseFailed) {
       return strike(socket, "not valid JSON");
     }
+
+    // Cursor move: allowed for every role (viewers may show where they are reading).
+    // It never touches the document. Whose cursor it is comes from the session, not the message.
+    if (isCursor) {
+      if (!socket.announced) {
+        return; // the snapshot has not even been sent yet; a real page waits for it
+      }
+      if (!(op.at === null || isValidId(op.at))) {
+        return strike(socket, "bad cursor");
+      }
+      socket.cursor = op.at;
+      sendToOthers(room, socket, { type: "presence", ...presenceOf(socket) });
+      return;
+    }
+
     if (!isValidOp(op)) {
       return strike(socket, "bad op");
     }
@@ -350,6 +400,9 @@ wss.on("connection", async (socket) => {
 
   socket.on("close", () => {
     room.sockets.delete(socket);
+    if (socket.announced) {
+      sendToOthers(room, socket, { type: "presence-left", key: socket.presenceKey });
+    }
     if (room.sockets.size === 0 && rooms.get(docId) === room) {
       rooms.delete(docId);
       // One last snapshot, so the next time this document opens it loads fast.
@@ -383,6 +436,11 @@ wss.on("connection", async (socket) => {
 
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: "snapshot", doc: room.replica.doc, role: socket.role }));
+    // Who is here already? (Only connections that finished joining.)
+    const others = [...room.sockets].filter((other) => other !== socket && other.announced).map(presenceOf);
+    socket.send(JSON.stringify({ type: "presence-list", people: others }));
+    socket.announced = true;
+    sendToOthers(room, socket, { type: "presence", ...presenceOf(socket) });
   }
 });
 

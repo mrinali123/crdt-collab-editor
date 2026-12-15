@@ -20,6 +20,200 @@ const titleElement = document.getElementById("title");
 let ws = null;
 let retryDelay = 500;
 
+// ---------- who is here, and where their cursors are ----------
+// Presence is temporary. The server tells us who is in this document; we draw a chip
+// per person and a coloured cursor per person inside the text box.
+const people = document.getElementById("people");
+const caretLayer = document.getElementById("carets");
+const peers = new Map();   // connection label -> { user, name, at, movedAt }
+let myNumber = null;       // my user id, to recognise my own other tabs
+let presenceReady = false; // true after the snapshot: from then on I may send my cursor
+let lastSentKey = null;    // the last cursor position I sent (as text), to avoid repeats
+let cursorTimer = null;
+let drawQueued = false;
+let labelTimer = null;
+
+const LABEL_SHOW_MS = 3000; // a name flag shows this long after its owner moved
+
+function colorOf(user) {
+  const number = Number(user);
+  return Number.isFinite(number) ? `hsl(${(number * 137) % 360} 70% 38%)` : "hsl(0 0% 40%)";
+}
+
+function setPeer(message) {
+  if (typeof message.key !== "string" || typeof message.user !== "string" || typeof message.name !== "string") {
+    return;
+  }
+  const at = message.at; // an id, null (start of text) or missing (position not known yet)
+  const validAt = at === undefined || at === null || (Array.isArray(at) && at.length === 2);
+  peers.set(message.key, {
+    user: message.user,
+    name: message.name,
+    at: validAt ? at : undefined,
+    movedAt: Date.now(),
+  });
+}
+
+function drawPeople() {
+  // One chip per person (not per tab). Names go in with textContent, never as HTML.
+  const byUser = new Map();
+  for (const peer of peers.values()) {
+    byUser.set(peer.user, peer);
+  }
+  people.replaceChildren();
+  if (byUser.size === 0) {
+    people.textContent = "Only you are here.";
+    return;
+  }
+  for (const [user, peer] of byUser) {
+    const chip = document.createElement("span");
+    const dot = document.createElement("span");
+    dot.textContent = "\u25CF ";
+    dot.style.color = colorOf(user);
+    dot.style.marginRight = "0";
+    chip.append(dot, user === myNumber ? `${peer.name} (you, in another tab)` : peer.name);
+    people.append(chip);
+  }
+}
+
+// A hidden copy of the text box, used only to measure where a letter position lands on
+// screen (same font, same width, same wrapping).
+const mirror = document.createElement("div");
+mirror.style.cssText =
+  "position:absolute; visibility:hidden; left:-9999px; top:0; border:0; box-sizing:border-box;" +
+  "white-space:pre-wrap; overflow-wrap:break-word;";
+document.body.append(mirror);
+
+function drawCarets() {
+  drawQueued = false;
+  caretLayer.replaceChildren();
+  if (!replica) {
+    return;
+  }
+  const entries = [];
+  for (const peer of peers.values()) {
+    if (peer.at !== undefined) {
+      const index = Math.min(visibleIndexAfterId(replica, peer.at), box.value.length);
+      entries.push({ peer, index });
+    }
+  }
+  if (entries.length === 0) {
+    return;
+  }
+  entries.sort((a, b) => a.index - b.index);
+
+  // Copy the look of the text box onto the mirror, then lay out the text with an invisible
+  // marker at every cursor position. One layout answers for all cursors.
+  const look = getComputedStyle(box);
+  for (const name of [
+    "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight",
+    "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "tabSize", "wordSpacing",
+  ]) {
+    mirror.style[name] = look[name];
+  }
+  mirror.style.width = `${box.clientWidth}px`; // clientWidth leaves out the scrollbar, like the real text area
+  mirror.replaceChildren();
+  const value = box.value;
+  let done = 0;
+  for (const entry of entries) {
+    mirror.append(document.createTextNode(value.slice(done, entry.index)));
+    entry.marker = document.createElement("span");
+    entry.marker.textContent = "\u200b";
+    mirror.append(entry.marker);
+    done = entry.index;
+  }
+  mirror.append(document.createTextNode(value.slice(done) + "\u200b"));
+
+  caretLayer.style.left = `${box.offsetLeft + box.clientLeft}px`;
+  caretLayer.style.top = `${box.offsetTop + box.clientTop}px`;
+  caretLayer.style.width = `${box.clientWidth}px`;
+  caretLayer.style.height = `${box.clientHeight}px`;
+
+  let nextLabelChange = Infinity;
+  for (const { peer, marker } of entries) {
+    const left = marker.offsetLeft - box.scrollLeft;
+    const top = marker.offsetTop - box.scrollTop;
+    const height = marker.offsetHeight;
+    if (top + height < 0 || top > box.clientHeight) {
+      continue; // scrolled out of view
+    }
+    const color = colorOf(peer.user);
+    const caret = document.createElement("div");
+    caret.className = "caret";
+    caret.style.cssText = `left:${left}px; top:${top}px; height:${height}px; background:${color};`;
+
+    const age = Date.now() - peer.movedAt;
+    if (age < LABEL_SHOW_MS) {
+      const label = document.createElement("div");
+      label.className = "caretName";
+      label.textContent = peer.name;
+      label.style.background = color;
+      // below the line, or above it when there is no room below
+      label.style.top = top + height + 14 > box.clientHeight ? "-14px" : `${height}px`;
+      caret.append(label);
+      nextLabelChange = Math.min(nextLabelChange, LABEL_SHOW_MS - age);
+    }
+    caretLayer.append(caret);
+  }
+
+  // Redraw when the first visible name flag is due to disappear.
+  clearTimeout(labelTimer);
+  if (nextLabelChange !== Infinity) {
+    labelTimer = setTimeout(queueDraw, nextLabelChange + 50);
+  }
+}
+
+function queueDraw() {
+  if (!drawQueued) {
+    drawQueued = true;
+    requestAnimationFrame(drawCarets);
+  }
+}
+
+function clearPeers() {
+  peers.clear();
+  drawPeople();
+  queueDraw();
+}
+
+// Sending my own cursor: where is it, as "the letter just before it"?
+function currentAnchor() {
+  const index = box.selectionDirection === "backward" ? box.selectionStart : box.selectionEnd;
+  return idBeforeVisibleIndex(replica, index);
+}
+
+function sendCursor() {
+  // Only while I am actually using the box, so a person who is just looking
+  // does not show a cursor at a random spot.
+  if (!presenceReady || !replica || !ws || ws.readyState !== WebSocket.OPEN || document.activeElement !== box) {
+    return;
+  }
+  const at = currentAnchor();
+  const key = JSON.stringify(at);
+  if (key === lastSentKey) {
+    return;
+  }
+  lastSentKey = key;
+  ws.send(JSON.stringify({ type: "cursor", at }));
+}
+
+// At most about 10 cursor messages per second, however fast the cursor moves.
+function scheduleCursorSend() {
+  if (cursorTimer === null) {
+    cursorTimer = setTimeout(() => {
+      cursorTimer = null;
+      sendCursor();
+    }, 100);
+  }
+}
+
+for (const eventName of ["keyup", "mouseup", "select", "focus", "selectionchange"]) {
+  box.addEventListener(eventName, scheduleCursorSend);
+}
+document.addEventListener("selectionchange", scheduleCursorSend);
+box.addEventListener("scroll", queueDraw);
+new ResizeObserver(queueDraw).observe(box);
+
 function connect() {
   const socket = new WebSocket(`ws://${location.host}/?doc=${encodeURIComponent(docId)}`);
   ws = socket;
@@ -32,6 +226,8 @@ function connect() {
 
   socket.onclose = async (event) => {
     box.disabled = true;
+    presenceReady = false;
+    clearPeers();
     if (event.code === 4429) {
       retryDelay = Math.max(retryDelay, 5000); // we were sending too much: wait before coming back
     }
@@ -58,6 +254,29 @@ function connect() {
 
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
+
+    // Presence messages never touch the document.
+    if (message.type === "presence-list") {
+      peers.clear();
+      for (const person of message.people) {
+        setPeer(person);
+      }
+      drawPeople();
+      queueDraw();
+      return;
+    }
+    if (message.type === "presence") {
+      setPeer(message);
+      drawPeople();
+      queueDraw();
+      return;
+    }
+    if (message.type === "presence-left") {
+      peers.delete(message.key);
+      drawPeople();
+      queueDraw();
+      return;
+    }
 
     // Remember which letters my cursor / selection are attached to.
     const startAnchor = idBeforeVisibleIndex(replica, box.selectionStart);
@@ -93,6 +312,13 @@ function connect() {
       visibleIndexAfterId(replica, startAnchor),
       visibleIndexAfterId(replica, endAnchor)
     );
+
+    if (message.type === "snapshot") {
+      presenceReady = true;  // from now on my cursor may be sent
+      lastSentKey = null;
+      scheduleCursorSend();
+    }
+    queueDraw(); // other people's cursors move with the text
   };
 }
 
@@ -225,6 +451,7 @@ async function start() {
       changeShare(async () => {}); // loads the members list
     }
 
+    myNumber = String(data.user.id);
     myPrefix = `${data.user.id}:`;
     userId = myPrefix + Math.random().toString(36).slice(2, 8);
     replica = createReplica(userId);

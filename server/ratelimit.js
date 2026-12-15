@@ -183,6 +183,9 @@ export const limits = {
   // edits over WebSockets, per user (all their tabs together): a paste of 10,000 letters
   // is fine, then 200 per second
   edits: new TokenBucketLimiter({ name: "edits", burst: 10_000, refillPerSecond: 200 }),
+  // cursor / presence messages, per user (all tabs together). A real page sends at most
+  // 10 per second per tab, so this is generous; it only stops floods.
+  presence: new TokenBucketLimiter({ name: "presence", burst: 60, refillPerSecond: 30 }),
 };
 
 export const MAX_SOCKETS_PER_USER = 20;

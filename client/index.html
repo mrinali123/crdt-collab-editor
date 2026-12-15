@@ -3,13 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <title>Collab Editor</title>
+    <style>
+      #people span { margin-right: 14px; white-space: nowrap; }
+      #editorWrap { position: relative; display: inline-block; }
+      #editorWrap textarea { display: block; }
+      /* Other people's cursors are drawn on top of the text box; clicks pass through. */
+      #carets { position: absolute; pointer-events: none; overflow: hidden; }
+      .caret { position: absolute; width: 2px; }
+      .caretName {
+        position: absolute; left: 0; font: 11px sans-serif; color: #fff;
+        padding: 0 4px; border-radius: 3px; white-space: nowrap;
+      }
+    </style>
   </head>
   <body>
     <p><a href="/">&larr; My documents</a></p>
     <h3 id="title">Loading...</h3>
     <p id="who"></p>
     <p id="status">connecting...</p>
-    <textarea id="box" rows="10" cols="60" disabled></textarea>
+    <p id="people">Only you are here.</p>
+    <div id="editorWrap">
+      <textarea id="box" rows="10" cols="60" disabled></textarea>
+      <div id="carets"></div>
+    </div>
     <p>
       <button id="logout" type="button">Log out</button>
       <button id="logoutAll" type="button">Log out everywhere</button>
