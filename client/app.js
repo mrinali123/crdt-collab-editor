@@ -4,8 +4,9 @@ import {
 } from "/core/crdt.js";
 
 const docId = new URLSearchParams(location.search).get("doc") || "default";
-const userId = "user-" + Math.random().toString(36).slice(2, 8);
-const replica = createReplica(userId);
+let userId = null;   // set once we know who is logged in: "<user number>:<random per tab>"
+let myPrefix = null; // "<user number>:" - the server only accepts new letters that start with it
+let replica = null;
 
 const box = document.getElementById("box");
 const status = document.getElementById("status");
@@ -24,8 +25,18 @@ function connect() {
     box.disabled = false;
   };
 
-  socket.onclose = () => {
+  socket.onclose = async () => {
     box.disabled = true;
+    // Did we lose the connection, or did our login end (logout, expiry)?
+    try {
+      const response = await fetch("/api/me");
+      if (response.status === 401) {
+        location.href = "/client/login.html";
+        return;
+      }
+    } catch {
+      // server unreachable: fall through and retry
+    }
     status.textContent = `disconnected, retrying in ${retryDelay / 1000}s...`;
     setTimeout(connect, retryDelay);
     retryDelay = Math.min(retryDelay * 2, 10000);
@@ -42,7 +53,11 @@ function connect() {
       // Merge (do not replace), then send the server whatever it is missing.
       const missing = mergeSnapshot(replica, message.doc);
       for (const op of missing) {
-        socket.send(JSON.stringify(op));
+        // Only re-send letters I wrote myself (the server rejects other people's ids).
+        // Their authors re-send them when they reconnect.
+        if (op.type === "remove" || op.id[0].startsWith(myPrefix)) {
+          socket.send(JSON.stringify(op));
+        }
       }
     } else {
       receiveOp(replica, message);
@@ -58,6 +73,9 @@ function connect() {
 }
 
 box.addEventListener("input", () => {
+  if (!replica) {
+    return;
+  }
   const ops = applyTextChange(replica, box.value);
   if (ws && ws.readyState === WebSocket.OPEN) {
     for (const op of ops) {
@@ -88,6 +106,9 @@ async function start() {
     }
     const data = await response.json();
     who.textContent = `Logged in as ${data.user.name} (${data.user.email})`;
+    myPrefix = `${data.user.id}:`;
+    userId = myPrefix + Math.random().toString(36).slice(2, 8);
+    replica = createReplica(userId);
   } catch {
     status.textContent = "could not reach the server";
     return;

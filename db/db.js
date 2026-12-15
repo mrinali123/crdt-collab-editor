@@ -97,6 +97,7 @@ export async function saveSnapshot(docId, upToOpId, doc) {
 export async function closeDatabase() {
   await pool.end();
 }
+
 // ---------- users and sessions ----------
 
 // Returns the new user, or throws an error with code "23505" if the email is taken.
@@ -123,16 +124,17 @@ export async function createSession(tokenHash, userId, expiresAt) {
   );
 }
 
-// The user a session token belongs to, or null if it is unknown or expired.
+// The user a session token belongs to (and when it expires), or null if unknown or expired.
 export async function findUserBySession(tokenHash) {
   const result = await pool.query(
-    `SELECT u.id, u.email, u.name
+    `SELECT u.id, u.email, u.name, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.expires_at > now()`,
     [tokenHash]
   );
   return result.rows[0] || null;
 }
+
 // Log out: remove one session.
 export async function deleteSession(tokenHash) {
   await pool.query("DELETE FROM sessions WHERE token_hash = $1", [tokenHash]);

@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import {
   createSession, findUserBySession, deleteSession, deleteAllSessionsOfUser,
 } from "../db/db.js";
+import { sessionEvents } from "./events.js";
 
 const scryptAsync = promisify(scrypt);
 
@@ -70,26 +71,42 @@ export function readCookie(header, name) {
   return null;
 }
 
-// Who is this? Works from a raw Cookie header, so the WebSocket can use it too (Step 4).
-export async function getUserFromCookieHeader(cookieHeader) {
+// Who is this, and which session is it? Works from a raw Cookie header,
+// so the WebSocket can use it too. Returns null if not logged in.
+export async function getSessionFromCookieHeader(cookieHeader) {
   const token = readCookie(cookieHeader, SESSION_COOKIE);
   if (!token) {
     return null;
   }
-  return findUserBySession(hashToken(token));
+  const tokenHash = hashToken(token);
+  const row = await findUserBySession(tokenHash);
+  if (!row) {
+    return null;
+  }
+  const { expires_at, ...user } = row;
+  return { user, tokenHash, expiresAt: expires_at };
 }
 
-// Log out this browser: kill its session on the server.
+export async function getUserFromCookieHeader(cookieHeader) {
+  const session = await getSessionFromCookieHeader(cookieHeader);
+  return session ? session.user : null;
+}
+
+// Log out this browser: kill its session on the server, and tell the WebSocket part.
 export async function endSession(cookieHeader) {
   const token = readCookie(cookieHeader, SESSION_COOKIE);
   if (token) {
-    await deleteSession(hashToken(token));
+    const tokenHash = hashToken(token);
+    await deleteSession(tokenHash);
+    sessionEvents.emit("session-ended", tokenHash);
   }
 }
 
-// Log out everywhere: kill every session of this user.
+// Log out everywhere: kill every session of this user, and tell the WebSocket part.
 export async function endAllSessions(userId) {
-  return deleteAllSessionsOfUser(userId);
+  const count = await deleteAllSessionsOfUser(userId);
+  sessionEvents.emit("user-sessions-ended", String(userId));
+  return count;
 }
 
 // Express middleware: sets req.user to the logged-in user, or null.

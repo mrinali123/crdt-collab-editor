@@ -2,6 +2,8 @@ import http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, receiveOp, text } from "../core/crdt.js";
 import { app } from "./app.js";
+import { getSessionFromCookieHeader } from "./auth.js";
+import { sessionEvents } from "./events.js";
 import {
   ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
   deleteExpiredSessions,
@@ -17,7 +19,9 @@ const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const httpServer = http.createServer(app);
 
-const wss = new WebSocketServer({ server: httpServer, maxPayload: MAX_MESSAGE_BYTES });
+// noServer: we check who is connecting ourselves (see the "upgrade" handler below)
+// before handing the connection to the ws library.
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastOpId, opsSinceSnapshot }
 
 // Saves of a room that just closed and may still be writing, per document.
@@ -125,6 +129,78 @@ function isValidOp(op) {
   return false;
 }
 
+// A browser opens a WebSocket with a normal HTTP request asking to "upgrade".
+// We check the site and the login cookie here, before any connection exists.
+function refuse(socket, status, reason) {
+  socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.destroy();
+}
+
+// Browsers always send "Origin" (which site's page is connecting). It must be our own site.
+function isOurOrigin(request) {
+  const origin = request.headers.origin;
+  if (!origin) {
+    return false;
+  }
+  try {
+    return new URL(origin).host === request.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+httpServer.on("upgrade", async (request, socket, head) => {
+  socket.on("error", () => {}); // a broken handshake must never crash the server
+
+  if (!isOurOrigin(request)) {
+    console.log("refused: wrong or missing Origin");
+    return refuse(socket, 403, "Forbidden");
+  }
+
+  let session;
+  try {
+    session = await getSessionFromCookieHeader(request.headers.cookie);
+  } catch (error) {
+    console.log(`could not check session: ${error.message}`);
+    return refuse(socket, 500, "Internal Server Error");
+  }
+  if (!session) {
+    console.log("refused: not logged in");
+    return refuse(socket, 401, "Unauthorized");
+  }
+
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    ws.session = session; // who this connection is, decided by the server
+    wss.emit("connection", ws, request);
+  });
+});
+
+// Close connections whose session is gone (logout / log out everywhere).
+sessionEvents.on("session-ended", (tokenHash) => {
+  for (const client of wss.clients) {
+    if (client.session.tokenHash === tokenHash) {
+      client.close(4401, "logged out");
+    }
+  }
+});
+
+sessionEvents.on("user-sessions-ended", (userId) => {
+  for (const client of wss.clients) {
+    if (String(client.session.user.id) === userId) {
+      client.close(4401, "logged out");
+    }
+  }
+});
+
+// Close connections that outlive their session's expiry date (no database needed).
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (Date.now() >= client.session.expiresAt.getTime()) {
+      client.close(4401, "session expired");
+    }
+  }
+}, 60 * 1000).unref();
+
 wss.on("connection", async (socket, request) => {
   const url = new URL(request.url, "http://localhost");
   const docId = url.searchParams.get("doc") || "default";
@@ -145,7 +221,7 @@ wss.on("connection", async (socket, request) => {
     rooms.set(docId, room);
   }
   room.sockets.add(socket);
-  console.log(`client joined "${docId}" (${room.sockets.size} in room)`);
+  console.log(`${socket.session.user.email} joined "${docId}" (${room.sockets.size} in room)`);
 
   // Listeners are attached right away (before any waiting), so no message is missed.
   socket.on("message", async (data) => {
@@ -167,6 +243,12 @@ wss.on("connection", async (socket, request) => {
     }
     if (!isValidOp(op)) {
       console.log("rejected: bad op");
+      return;
+    }
+    // A new letter's id must start with this user's own number (from the session),
+    // so nobody can claim ids that belong to someone else.
+    if (op.type === "insert" && !op.id[0].startsWith(`${socket.session.user.id}:`)) {
+      console.log(`rejected: letter id ${op.id[0]} does not belong to user ${socket.session.user.id}`);
       return;
     }
     if (op.type === "insert" && room.replica.doc.length >= MAX_LETTERS_PER_DOC) {
