@@ -14,7 +14,7 @@ pool.on("error", (error) => {
 });
 
 // Errors that are worth trying again (the database is restarting, the network blipped).
-function isTemporary(error) {
+export function isTemporary(error) {
   const code = String(error.code || "");
   return (
     ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(code) ||
@@ -43,12 +43,21 @@ async function withRetry(action) {
   }
 }
 
-// Returns the new row's id: the op's place in the log.
-export async function saveOp(docId, op) {
+// Saves many ops of one document in ONE statement (one trip to the database).
+// The ops go in as a single JSON array; the database unpacks it into rows, in order.
+// Returns the id of the newest row: the log position after this batch.
+export async function saveOps(docId, ops) {
   const result = await withRetry(() =>
     pool.query(
-      "INSERT INTO ops (doc_id, op) VALUES ($1, $2) RETURNING id",
-      [docId, JSON.stringify(op)]
+      `WITH inserted AS (
+         INSERT INTO ops (doc_id, op)
+         SELECT $1, t.op
+           FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(op, n)
+          ORDER BY t.n
+         RETURNING id
+       )
+       SELECT max(id) AS id FROM inserted`,
+      [docId, JSON.stringify(ops)]
     )
   );
   return result.rows[0].id;

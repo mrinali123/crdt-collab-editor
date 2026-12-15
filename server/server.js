@@ -9,7 +9,7 @@ import {
   limits, clientIp, takeBlockedCounts, MAX_SOCKETS_PER_USER, MAX_STRIKES_PER_CONNECTION,
 } from "./ratelimit.js";
 import {
-  getDocumentAccess, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
+  getDocumentAccess, saveOps, isTemporary, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
   deleteExpiredSessions,
 } from "../db/db.js";
 
@@ -19,13 +19,15 @@ const MAX_LETTERS_PER_DOC = 200000;
 const MAX_USER_ID_LENGTH = 64;
 const MAX_COUNTER = 1_000_000_000;
 const SNAPSHOT_EVERY = 500; // take a snapshot after this many saved ops
+const MAX_BATCH = 500; // most ops written in one database statement
+const MAX_SAVE_ATTEMPTS = 3; // a batch that keeps failing (database down) is given up after this many rounds
 
 const httpServer = http.createServer(app);
 
 // noServer: we check who is connecting ourselves (see the "upgrade" handler below)
 // before handing the connection to the ws library.
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
-const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastOpId, opsSinceSnapshot }
+const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, unsaved, draining, lastOpId, opsSinceSnapshot }
 
 // Saves of a room that just closed and may still be writing, per document.
 // A new room for the same document waits for these before it loads.
@@ -86,6 +88,8 @@ function openRoom(docId) {
     sockets: new Set(),
     ready: null,
     saveQueue: null,
+    unsaved: [],           // ops waiting to be written to the database, oldest first
+    draining: false,       // true while a writer is running for this room
     lastOpId: null,        // position of the newest op in the saved log
     opsSinceSnapshot: 0,
   };
@@ -132,19 +136,52 @@ async function takeSnapshot(room, docId) {
   room.opsSinceSnapshot = 0;
 }
 
-// Save ops one after another, in order, without making anyone wait for the database.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Saving works like a conveyor belt. New ops are put on room.unsaved. One writer per room
+// takes everything that is waiting (up to MAX_BATCH) and writes it in ONE statement. While
+// that statement is on its way to the database, new ops pile up, and the next round takes
+// them all at once. Slow typing means batches of 1 (no delay); heavy load means big batches.
 function saveInOrder(room, docId, op) {
-  room.saveQueue = room.saveQueue
-    .then(async () => {
-      room.lastOpId = await saveOp(docId, op);
-      room.opsSinceSnapshot++;
-      if (room.opsSinceSnapshot >= SNAPSHOT_EVERY) {
-        await takeSnapshot(room, docId);
+  room.unsaved.push(op);
+  if (room.draining) {
+    return; // the writer that is already running will pick this op up
+  }
+  room.draining = true;
+  room.saveQueue = room.saveQueue.then(() => drain(room, docId));
+}
+
+async function drain(room, docId) {
+  let failures = 0;
+  while (room.unsaved.length > 0) {
+    const batch = room.unsaved.splice(0, MAX_BATCH);
+    try {
+      room.lastOpId = await saveOps(docId, batch);
+      failures = 0;
+      room.opsSinceSnapshot += batch.length;
+    } catch (error) {
+      failures++;
+      if (isTemporary(error) && failures < MAX_SAVE_ATTEMPTS && !shuttingDown) {
+        // The database is having a bad moment: keep the ops (at the front, to keep the order) and try again.
+        room.unsaved.unshift(...batch);
+        console.log(`could not save ${batch.length} ops for "${docId}" (${error.message}), trying again`);
+        await sleep(2000 * failures);
+      } else {
+        console.log(`LOST ${batch.length} ops for "${docId}": ${error.message}`);
+        failures = 0;
       }
-    })
-    .catch((error) => {
-      console.log(`could not save for "${docId}": ${error.message}`);
-    });
+      continue;
+    }
+    if (room.opsSinceSnapshot >= SNAPSHOT_EVERY) {
+      try {
+        await takeSnapshot(room, docId);
+      } catch (error) {
+        console.log(`could not snapshot "${docId}": ${error.message}`);
+      }
+    }
+  }
+  // No await between the check above and this line, so no op can slip in between.
+  room.draining = false;
 }
 
 function isValidId(id) {
