@@ -14,6 +14,21 @@
       <button id="logout" type="button">Log out</button>
       <button id="logoutAll" type="button">Log out everywhere</button>
     </p>
+
+    <div id="sharePanel" hidden>
+      <h4>Sharing</h4>
+      <ul id="members"></ul>
+      <form id="shareForm">
+        <input id="shareEmail" type="email" placeholder="Their email" maxlength="254" required />
+        <select id="shareRole">
+          <option value="editor">can edit</option>
+          <option value="viewer">can view</option>
+        </select>
+        <button type="submit">Share</button>
+      </form>
+      <p id="shareMessage"></p>
+    </div>
+
     <script type="module" src="/client/app.js"></script>
   </body>
 </html>

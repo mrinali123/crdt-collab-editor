@@ -4,7 +4,7 @@ import { createReplica, receiveOp, text } from "../core/crdt.js";
 import { app } from "./app.js";
 import { getSessionFromCookieHeader } from "./auth.js";
 import { DOC_ID_PATTERN } from "./documents-routes.js";
-import { sessionEvents } from "./events.js";
+import { sessionEvents, accessEvents } from "./events.js";
 import {
   getDocumentAccess, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
   deleteExpiredSessions,
@@ -190,7 +190,7 @@ httpServer.on("upgrade", async (request, socket, head) => {
   wss.handleUpgrade(request, socket, head, (ws) => {
     ws.session = session;   // who this connection is, decided by the server
     ws.docId = docId;       // which document, already checked
-    ws.role = access.role;  // what they may do (Step 6 uses this)
+    ws.role = access.role;  // owner, editor or viewer
     wss.emit("connection", ws, request);
   });
 });
@@ -208,6 +208,16 @@ sessionEvents.on("user-sessions-ended", (userId) => {
   for (const client of wss.clients) {
     if (String(client.session.user.id) === userId) {
       client.close(4401, "logged out");
+    }
+  }
+});
+
+// The owner changed or removed someone's access: close their connections to that
+// document. The browser reconnects, and the handshake applies the new role (or refuses).
+accessEvents.on("access-changed", (docId, userId) => {
+  for (const client of wss.clients) {
+    if (client.docId === docId && String(client.session.user.id) === userId) {
+      client.close(4403, "your access to this document changed");
     }
   }
 });
@@ -257,6 +267,11 @@ wss.on("connection", async (socket) => {
     }
     if (!isValidOp(op)) {
       console.log("rejected: bad op");
+      return;
+    }
+    // Viewers may read, never write. The server enforces this; the greyed-out text box is only politeness.
+    if (socket.role === "viewer") {
+      console.log(`rejected: viewer ${socket.session.user.email} tried to edit "${docId}"`);
       return;
     }
     // A new letter's id must start with this user's own number (from the session),
@@ -327,7 +342,7 @@ wss.on("connection", async (socket) => {
   }
 
   if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: "snapshot", doc: room.replica.doc }));
+    socket.send(JSON.stringify({ type: "snapshot", doc: room.replica.doc, role: socket.role }));
   }
 });
 

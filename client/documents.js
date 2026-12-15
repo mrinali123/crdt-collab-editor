@@ -30,7 +30,10 @@ function showDocuments(documents) {
     const link = document.createElement("a");
     link.href = `/editor?doc=${encodeURIComponent(doc.id)}`;
     link.textContent = doc.title; // textContent, never innerHTML: titles are user input
-    item.append(link, ` (created ${new Date(doc.createdAt).toLocaleDateString()})`);
+    const note = doc.role === "owner"
+      ? ` (created ${new Date(doc.createdAt).toLocaleDateString()})`
+      : ` (shared by ${doc.ownerName}, you are ${doc.role === "editor" ? "an editor" : "a viewer"})`;
+    item.append(link, note);
     list.append(item);
   }
 }

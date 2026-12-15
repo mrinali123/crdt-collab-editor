@@ -160,22 +160,65 @@ export async function createDocument(id, ownerId, title, maxDocuments) {
   return result.rows[0] || null;
 }
 
-// The documents this user owns, newest first.
-export async function listDocumentsOf(ownerId) {
+// Every document this user can open: the ones they own and the ones shared with them.
+export async function listDocumentsFor(userId) {
   const result = await pool.query(
-    "SELECT id, title, created_at FROM documents WHERE owner_id = $1 ORDER BY created_at DESC",
-    [ownerId]
+    `SELECT d.id, d.title, d.created_at, 'owner' AS role, u.name AS owner_name
+       FROM documents d JOIN users u ON u.id = d.owner_id
+      WHERE d.owner_id = $1
+     UNION ALL
+     SELECT d.id, d.title, d.created_at, m.role, u.name AS owner_name
+       FROM document_members m
+       JOIN documents d ON d.id = m.doc_id
+       JOIN users u ON u.id = d.owner_id
+      WHERE m.user_id = $1
+     ORDER BY created_at DESC`,
+    [userId]
   );
   return result.rows;
 }
 
 // What may this user do with this document? Returns { id, title, role } or null.
-// Right now only the owner has access; sharing (Step 6) will extend this one function.
+// role is "owner", "editor" or "viewer". Everything that checks access goes through here.
 export async function getDocumentAccess(docId, userId) {
   const result = await pool.query(
-    "SELECT id, title FROM documents WHERE id = $1 AND owner_id = $2",
+    `SELECT d.id, d.title,
+            CASE WHEN d.owner_id = $2 THEN 'owner' ELSE m.role END AS role
+       FROM documents d
+       LEFT JOIN document_members m ON m.doc_id = d.id AND m.user_id = $2
+      WHERE d.id = $1 AND (d.owner_id = $2 OR m.user_id IS NOT NULL)`,
     [docId, userId]
   );
-  const row = result.rows[0];
-  return row ? { id: row.id, title: row.title, role: "owner" } : null;
+  return result.rows[0] || null;
+}
+
+// The people a document is shared with (the owner is not in this list).
+export async function listMembers(docId) {
+  const result = await pool.query(
+    `SELECT u.id AS user_id, u.email, u.name, m.role
+       FROM document_members m JOIN users u ON u.id = m.user_id
+      WHERE m.doc_id = $1
+      ORDER BY m.created_at`,
+    [docId]
+  );
+  return result.rows;
+}
+
+// Add someone, or change their role if they are already a member.
+export async function setMember(docId, userId, role) {
+  await pool.query(
+    `INSERT INTO document_members (doc_id, user_id, role)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+    [docId, userId, role]
+  );
+}
+
+// Returns true if there was such a member.
+export async function removeMember(docId, userId) {
+  const result = await pool.query(
+    "DELETE FROM document_members WHERE doc_id = $1 AND user_id = $2",
+    [docId, userId]
+  );
+  return result.rowCount > 0;
 }
