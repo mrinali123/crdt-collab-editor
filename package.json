@@ -2,8 +2,12 @@
   "name": "collab-editor",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
   "scripts": {
     "start": "node --env-file=.env server/server.js",
+    "start:prod": "node server/server.js",
     "test": "node --test"
   },
   "dependencies": {

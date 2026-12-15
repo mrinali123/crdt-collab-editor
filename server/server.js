@@ -24,7 +24,19 @@ const SNAPSHOT_EVERY = 500; // take a snapshot after this many saved ops
 const MAX_BATCH = 500; // most ops written in one database statement
 const MAX_SAVE_ATTEMPTS = 3; // a batch that keeps failing (database down) is given up after this many rounds
 
+// The hosting platform tells us which port to use (PORT); on your laptop it is 8080.
+const PORT = Number.parseInt(process.env.PORT || "8080", 10);
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  log.fatal("config_invalid", { name: "PORT", hint: "PORT must be a number between 1 and 65535" });
+  process.exit(1);
+}
+
 const httpServer = http.createServer(app);
+// A proxy in front of us keeps connections open and reuses them. Node's default
+// (5 s) would close them first now and then, and the proxy would answer 502.
+// Ours must outlast the proxy's (usually about 60 s).
+httpServer.keepAliveTimeout = 65 * 1000;
+httpServer.headersTimeout = 66 * 1000;
 
 // noServer: we check who is connecting ourselves (see the "upgrade" handler below)
 // before handing the connection to the ws library.
@@ -353,8 +365,27 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
+// Heartbeat: every 30 s we send each browser a tiny "ping". Browsers answer with a "pong"
+// by themselves. This does two things: proxies see traffic and do not close a quiet
+// connection, and a connection that never answers (a closed laptop, a dead network) is
+// cut, so it does not stay in the room forever.
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    client.ping();
+  }
+}, 30 * 1000).unref();
+
 wss.on("connection", async (socket) => {
   const docId = socket.docId;
+  socket.isAlive = true; // see the heartbeat above
+  socket.on("pong", () => {
+    socket.isAlive = true;
+  });
   socket.on("close", (code) => m.wsClosed.inc({ code: closeCodeLabel(code) }));
 
   if (shuttingDown) {
@@ -610,8 +641,8 @@ gauge(
   "counter"
 );
 
-httpServer.listen(8080, () => {
-  log.info("server_started", { port: 8080, metrics: metricsAreEnabled, logFormat: process.env.LOG_FORMAT || (process.env.NODE_ENV === "production" ? "json" : "pretty") });
+httpServer.listen(PORT, () => {
+  log.info("server_started", { port: PORT, metrics: metricsAreEnabled, logFormat: process.env.LOG_FORMAT || (process.env.NODE_ENV === "production" ? "json" : "pretty") });
   cleanUpSessions();
   // Once a minute: say if the rate limiters refused anything.
   setInterval(() => {

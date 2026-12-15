@@ -334,7 +334,9 @@ box.addEventListener("scroll", queueDraw);
 new ResizeObserver(queueDraw).observe(box);
 
 function connect() {
-  const socket = new WebSocket(`ws://${location.host}/?doc=${encodeURIComponent(docId)}`);
+  // On an https page the browser only allows secure WebSockets (wss://).
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(`${scheme}://${location.host}/?doc=${encodeURIComponent(docId)}`);
   ws = socket;
 
   socket.onopen = () => {
