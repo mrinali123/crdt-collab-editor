@@ -1,49 +1,59 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Collab Editor</title>
-    <style>
-      #people span { margin-right: 14px; white-space: nowrap; }
-      #editorWrap { position: relative; display: inline-block; }
-      #editorWrap textarea { display: block; }
-      /* Other people's cursors are drawn on top of the text box; clicks pass through. */
-      #carets { position: absolute; pointer-events: none; overflow: hidden; }
-      .caret { position: absolute; width: 2px; }
-      .caretName {
-        position: absolute; left: 0; font: 11px sans-serif; color: #fff;
-        padding: 0 4px; border-radius: 3px; white-space: nowrap;
-      }
-    </style>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23f4e04d'/%3E%3Cpath d='M32 18 18 32h14z' fill='%23c9b520'/%3E%3Ctext x='13' y='23' font-size='20' font-weight='700' text-anchor='middle' fill='%2316222e' font-family='Georgia,serif'%3EC%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&family=Young+Serif&display=swap" />
+    <link rel="stylesheet" href="/client/style.css" />
   </head>
   <body>
-    <p><a href="/">&larr; My documents</a></p>
-    <h3 id="title">Loading...</h3>
-    <p id="who"></p>
-    <p id="status">connecting...</p>
-    <p id="people">Only you are here.</p>
-    <div id="editorWrap">
-      <textarea id="box" rows="10" cols="60" disabled></textarea>
-      <div id="carets"></div>
-    </div>
-    <p>
-      <button id="logout" type="button">Log out</button>
-      <button id="logoutAll" type="button">Log out everywhere</button>
-    </p>
+    <header class="deskbar">
+      <a class="brand" href="/">Collab Editor</a>
+      <div class="deskbar-right">
+        <span id="who"></span>
+        <button id="logout" type="button">Log out</button>
+        <button id="logoutAll" type="button">Log out everywhere</button>
+      </div>
+    </header>
 
-    <div id="sharePanel" hidden>
-      <h4>Sharing</h4>
-      <ul id="members"></ul>
-      <form id="shareForm">
-        <input id="shareEmail" type="email" placeholder="Their email" maxlength="254" required />
-        <select id="shareRole">
-          <option value="editor">can edit</option>
-          <option value="viewer">can view</option>
-        </select>
-        <button type="submit">Share</button>
-      </form>
-      <p id="shareMessage"></p>
-    </div>
+    <main class="page wide">
+      <div class="workspace">
+        <div>
+          <a class="back" href="/">Back to your documents</a>
+          <h1 id="title" class="page-title">Loading...</h1>
+          <p id="status" class="status" data-state="connecting" role="status">connecting...</p>
+
+          <div id="editorWrap">
+            <textarea id="box" placeholder="Start typing..." spellcheck="true" disabled></textarea>
+            <div id="carets"></div>
+          </div>
+        </div>
+
+        <aside class="note">
+          <h2>Here now</h2>
+          <div id="people">Only you are here.</div>
+
+          <section id="sharePanel" hidden>
+            <h2>Sharing</h2>
+            <ul id="members"></ul>
+            <form id="shareForm">
+              <label for="shareEmail">Add members by email</label>
+              <input id="shareEmail" type="email" maxlength="254" required />
+              <select id="shareRole" aria-label="What they may do">
+                <option value="editor">can edit</option>
+                <option value="viewer">can view</option>
+              </select>
+              <button type="submit" class="primary">Add member</button>
+            </form>
+            <p id="shareMessage" class="message" role="alert"></p>
+          </section>
+        </aside>
+      </div>
+    </main>
 
     <script type="module" src="/client/app.js"></script>
   </body>

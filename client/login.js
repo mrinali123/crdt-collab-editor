@@ -6,6 +6,7 @@ const passwordInput = document.getElementById("password");
 const submitButton = document.getElementById("submit");
 const toggleButton = document.getElementById("toggle");
 const message = document.getElementById("message");
+const showPasswordButton = document.getElementById("showPassword");
 
 let mode = "login"; // or "register"
 
@@ -17,6 +18,14 @@ toggleButton.onclick = () => {
     mode === "login" ? "Create an account instead" : "I already have an account";
   passwordInput.autocomplete = mode === "login" ? "current-password" : "new-password";
   message.textContent = "";
+};
+
+showPasswordButton.onclick = () => {
+  const reveal = passwordInput.type === "password";
+  passwordInput.type = reveal ? "text" : "password";
+  showPasswordButton.textContent = reveal ? "Hide" : "Show";
+  showPasswordButton.setAttribute("aria-pressed", String(reveal));
+  passwordInput.focus();
 };
 
 form.onsubmit = async (event) => {

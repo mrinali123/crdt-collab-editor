@@ -1,0 +1,686 @@
+/* A desk: pages are paper sheets lying on a green cutting mat.
+   One motif ties it together: the yellow highlighter (brand underline, hover bands, primary
+   buttons). Colours live in the variables below; change them here and the whole site follows. */
+
+:root {
+  --mat: #2c5b4c;
+  --mat-line: rgba(255, 255, 255, 0.07);
+  --on-mat: #eef4ef;
+  --on-mat-soft: #c9dad1;
+
+  --paper: #f7f8f3;
+  --paper-edge: #cdd5cb;
+  --ink: #16222e;
+  --ink-soft: #4a5a55;
+  --rule: #cfdbe4;      /* the blue lines on the writing paper */
+  --margin: #e58a9b;    /* the pink line down the left side */
+
+  --hl: #f4e04d;        /* highlighter */
+  --hl-deep: #c9b520;
+  --note: #f7ee9e;      /* sticky note */
+  --note-deep: #d8cb62;
+
+  --pen-1: #d4512c;
+  --pen-2: #2150c8;
+  --danger: #b3261e;
+
+  --display: "Young Serif", Georgia, "Times New Roman", serif;
+  --text: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--on-mat);
+  background-color: var(--mat);
+  background-image:
+    linear-gradient(var(--mat-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--mat-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+  font: 17px/1.55 var(--text);
+}
+
+::selection {
+  background: var(--hl);
+  color: var(--ink);
+}
+
+a {
+  color: inherit;
+}
+
+h1, h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.display {
+  font-size: clamp(2rem, 4.6vw, 3.4rem);
+}
+
+h2 {
+  font-size: 1.25rem;
+}
+
+/* ---------- the strip along the top of the desk ---------- */
+
+.deskbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 20px 24px 0;
+  color: var(--on-mat-soft);
+  font-size: 0.95rem;
+}
+
+.deskbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.brand {
+  font-family: var(--display);
+  font-size: 1.35rem;
+  color: var(--on-mat);
+  text-decoration: none;
+  background: linear-gradient(transparent 62%, rgba(244, 224, 77, 0.85) 62%, rgba(244, 224, 77, 0.85) 90%, transparent 90%);
+  padding: 0 4px;
+  margin-left: -4px;
+}
+
+.page {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 36px 20px 80px;
+}
+
+.page.wide {
+  max-width: 1180px;
+  padding-inline: 24px;
+}
+
+/* ---------- paper ---------- */
+
+.sheet {
+  position: relative;
+  color: var(--ink);
+  background: var(--paper);
+  border-radius: 2px;
+  padding: 32px 36px 36px;
+  /* a few edges of paper underneath, like a stack */
+  box-shadow:
+    0 1px 0 var(--paper-edge),
+    0 3px 0 -1px var(--paper),
+    0 4px 0 -1px var(--paper-edge),
+    0 14px 28px -10px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- buttons: plain underlined words; the one main action is a folded-corner label ---------- */
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 3px 2px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+button:hover:not(:disabled) {
+  background: var(--hl);
+  color: var(--ink);
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 3px solid var(--hl);
+  outline-offset: 3px;
+}
+
+.sheet button:focus-visible,
+.sheet a:focus-visible,
+.note button:focus-visible,
+.note select:focus-visible {
+  outline-color: var(--ink);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  position: relative;
+  padding: 11px 30px 11px 20px;
+  background: var(--hl);
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+  /* the bottom-right corner is cut off ... */
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
+}
+
+/* ... and folded back over */
+button.primary::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(to bottom right, var(--hl-deep) 50%, transparent 50%);
+}
+
+button.primary:hover:not(:disabled) {
+  background: #ffec55;
+}
+
+/* ---------- form fields: a line to write on ---------- */
+
+label {
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+input,
+select {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  padding: 8px 2px;
+  min-width: 0;
+}
+
+input {
+  width: 100%;
+}
+
+input::placeholder {
+  color: var(--ink-soft);
+  opacity: 0.7;
+}
+
+input:focus {
+  outline: none;
+  box-shadow: 0 2px 0 0 var(--ink);
+  background: linear-gradient(transparent 40%, rgba(244, 224, 77, 0.6) 40%);
+}
+
+.field {
+  margin-bottom: 20px;
+}
+
+.pw-wrap {
+  position: relative;
+}
+
+.pw-wrap input {
+  padding-right: 64px;
+}
+
+.pw-toggle {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 6px;
+  font-size: 0.9rem;
+}
+
+.message {
+  margin: 14px 0 0;
+  color: var(--danger);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.message:empty {
+  display: none;
+}
+
+/* ---------- login ---------- */
+
+.auth {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 420px);
+  gap: 56px;
+  align-items: start;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 56px 24px 80px;
+}
+
+.demo {
+  padding: 22px 28px 26px 64px;
+  min-height: 190px;
+  font-size: 1.25rem;
+  line-height: 32px;
+  background-image:
+    linear-gradient(to right, transparent 44px, var(--margin) 44px, var(--margin) 46px, transparent 46px),
+    repeating-linear-gradient(to bottom, transparent 0, transparent 31px, var(--rule) 31px, var(--rule) 32px);
+  background-position: 0 0, 0 22px;
+}
+
+.demo-line {
+  min-height: 32px;
+  color: var(--pen);
+}
+
+.demo-caret {
+  position: relative;
+  display: inline-block;
+  width: 2px;
+  height: 24px;
+  margin-left: 1px;
+  vertical-align: -5px;
+}
+
+/* only the thin bar blinks; the name tag stays readable */
+.demo-caret::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--pen);
+  animation: blink 1.1s steps(1) infinite;
+}
+
+.demo-caret::after {
+  content: attr(data-name);
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  padding: 0 7px 0 6px;
+  background: var(--pen);
+  color: #fff;
+  font: 600 12px/18px var(--text);
+  white-space: nowrap;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
+}
+
+@keyframes blink {
+  50% { opacity: 0.25; }
+}
+
+.auth-form .auth-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-top: 28px;
+}
+
+/* ---------- your documents ---------- */
+
+.docs .display {
+  margin-bottom: 24px;
+}
+
+.auth .display {
+  margin-bottom: 28px;
+}
+
+.newdoc {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+
+.newdoc input {
+  flex: 1 1 240px;
+  width: auto;
+}
+
+/* the list reads like the contents page of a book: title, dotted leader, role and date */
+.toc {
+  list-style: none;
+  margin: 28px 0 0;
+  padding: 0;
+}
+
+.doc {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 0;
+  text-decoration: none;
+  line-height: 1.3;
+}
+
+.doc-title {
+  font-weight: 700;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.doc:hover .doc-title {
+  background: linear-gradient(transparent 55%, var(--hl) 55%);
+}
+
+.leader {
+  flex: 1;
+  min-width: 20px;
+  margin-bottom: 0.35em;
+  border-bottom: 2px dotted #8d9d97;
+}
+
+.tail {
+  display: flex;
+  gap: 14px;
+  white-space: nowrap;
+  font-size: 0.95rem;
+  color: var(--ink-soft);
+}
+
+.role {
+  font-weight: 700;
+}
+
+.role.owner {
+  color: var(--ink);
+}
+
+.role.editor {
+  color: var(--pen-2);
+}
+
+.role.viewer {
+  color: var(--pen-1);
+  font-style: italic;
+}
+
+.empty {
+  padding: 24px 0 8px;
+  color: var(--ink-soft);
+}
+
+/* ---------- the editor ---------- */
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 40px;
+  align-items: start;
+}
+
+.back {
+  display: inline-block;
+  margin-bottom: 14px;
+  color: var(--on-mat-soft);
+  font-size: 0.95rem;
+}
+
+.back:hover {
+  background: var(--hl);
+  color: var(--ink);
+}
+
+.page-title {
+  font-size: clamp(1.8rem, 3.6vw, 2.6rem);
+  overflow-wrap: anywhere;
+}
+
+.status {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 10px 0 20px;
+  color: var(--on-mat-soft);
+  font-size: 0.95rem;
+}
+
+.status::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--on-mat-soft);
+}
+
+.status[data-state="online"]::before {
+  background: #9be7b5;
+}
+
+.status[data-state="connecting"]::before,
+.status[data-state="loading"]::before {
+  background: var(--hl);
+}
+
+.status[data-state="offline"]::before,
+.status[data-state="error"]::before {
+  background: #ff9a8f;
+}
+
+#editorWrap {
+  position: relative;
+}
+
+/* The text box is the sheet itself: ruled lines that scroll with the text, a margin line,
+   and lines exactly one line-height apart so every row of text sits on a rule.
+   (The cursor drawing in app.js copies this font, line height and padding.) */
+#box {
+  display: block;
+  width: 100%;
+  min-height: 66vh;
+  padding: 28px 32px 40px 84px;
+  border: 0;
+  border-radius: 2px;
+  background-color: var(--paper);
+  background-image:
+    linear-gradient(to right, transparent 64px, var(--margin) 64px, var(--margin) 66px, transparent 66px),
+    repeating-linear-gradient(to bottom, transparent 0, transparent 31px, var(--rule) 31px, var(--rule) 32px);
+  background-attachment: local, local;
+  background-position: 0 0, 0 28px;
+  box-shadow:
+    0 1px 0 var(--paper-edge),
+    0 3px 0 -1px var(--paper),
+    0 4px 0 -1px var(--paper-edge),
+    0 14px 28px -10px rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font: 18px/32px var(--text);
+  overflow-wrap: break-word;
+  resize: vertical;
+}
+
+#box::placeholder {
+  color: var(--ink-soft);
+  opacity: 0.6;
+}
+
+#box:focus-visible {
+  outline: 2px solid var(--hl);
+  outline-offset: 4px;
+}
+
+#box:disabled {
+  opacity: 0.7;
+}
+
+#box[readonly] {
+  background-color: #eef0ea;
+}
+
+/* Other people's cursors sit on top of the sheet; clicks pass through. */
+#carets {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.caret {
+  position: absolute;
+  width: 2px;
+}
+
+.caretName {
+  position: absolute;
+  left: 0;
+  padding: 0 8px 0 6px;
+  color: #fff;
+  font: 600 12px/18px var(--text);
+  white-space: nowrap;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
+}
+
+/* ---------- the sticky note beside the sheet: who is here, and sharing ---------- */
+
+.note {
+  position: relative;
+  padding: 24px 22px 28px;
+  background: var(--note);
+  color: var(--ink);
+  clip-path: polygon(0 0, calc(100% - 26px) 0, 100% 26px, 100% 100%, 0 100%);
+}
+
+.note::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 26px;
+  height: 26px;
+  background: linear-gradient(to top right, var(--note-deep) 50%, transparent 50%);
+}
+
+.note h2 {
+  margin-bottom: 10px;
+}
+
+#people {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 1rem;
+}
+
+#people > span {
+  font-weight: 600;
+}
+
+#sharePanel {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 2px dotted var(--note-deep);
+}
+
+#members {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  font-size: 0.95rem;
+}
+
+#members li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+#members li button {
+  color: var(--danger);
+  font-size: 0.9rem;
+}
+
+#shareForm {
+  display: grid;
+  gap: 12px;
+}
+
+#shareForm select {
+  justify-self: start;
+}
+
+#shareForm button.primary {
+  justify-self: start;
+  background: var(--ink);
+  color: var(--hl);
+}
+
+#shareForm button.primary::after {
+  background: linear-gradient(to bottom right, #3b4a5a 50%, transparent 50%);
+}
+
+#shareForm button.primary:hover:not(:disabled) {
+  background: #24344a;
+}
+
+.note input:focus {
+  background: linear-gradient(transparent 40%, rgba(255, 255, 255, 0.7) 40%);
+}
+
+/* ---------- small screens ---------- */
+
+@media (max-width: 860px) {
+  .auth {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+    padding-top: 32px;
+  }
+
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+
+  .sheet {
+    padding: 24px 22px 28px;
+  }
+}
+
+@media (max-width: 560px) {
+  #box {
+    padding: 24px 16px 32px 52px;
+    background-image:
+      linear-gradient(to right, transparent 34px, var(--margin) 34px, var(--margin) 36px, transparent 36px),
+      repeating-linear-gradient(to bottom, transparent 0, transparent 31px, var(--rule) 31px, var(--rule) 32px);
+    background-position: 0 24px, 0 24px;
+    font-size: 17px;
+  }
+
+  .demo {
+    padding-left: 52px;
+    background-image:
+      linear-gradient(to right, transparent 34px, var(--margin) 34px, var(--margin) 36px, transparent 36px),
+      repeating-linear-gradient(to bottom, transparent 0, transparent 31px, var(--rule) 31px, var(--rule) 32px);
+  }
+
+  .tail .when {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .demo-caret::before {
+    animation: none;
+  }
+}

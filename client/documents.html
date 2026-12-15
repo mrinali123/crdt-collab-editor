@@ -1,22 +1,36 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>My documents - Collab Editor</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your documents - Collab Editor</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23f4e04d'/%3E%3Cpath d='M32 18 18 32h14z' fill='%23c9b520'/%3E%3Ctext x='13' y='23' font-size='20' font-weight='700' text-anchor='middle' fill='%2316222e' font-family='Georgia,serif'%3EC%3C/text%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&family=Young+Serif&display=swap" />
+    <link rel="stylesheet" href="/client/style.css" />
   </head>
   <body>
-    <h3>My documents</h3>
-    <p id="who"></p>
-    <form id="createForm">
-      <input id="title" placeholder="Title (optional)" maxlength="100" />
-      <button type="submit">Create document</button>
-    </form>
-    <p id="message"></p>
-    <ul id="list"></ul>
-    <p>
-      <button id="logout" type="button">Log out</button>
-      <button id="logoutAll" type="button">Log out everywhere</button>
-    </p>
+    <header class="deskbar">
+      <a class="brand" href="/">Collab Editor</a>
+      <div class="deskbar-right">
+        <span id="who"></span>
+        <button id="logout" type="button">Log out</button>
+        <button id="logoutAll" type="button">Log out everywhere</button>
+      </div>
+    </header>
+
+    <main class="page">
+      <section class="sheet docs">
+        <h1 class="display">Your documents</h1>
+        <form id="createForm" class="newdoc">
+          <input id="title" placeholder="Name a new document" maxlength="100" aria-label="Name of the new document" />
+          <button type="submit" class="primary">Create document</button>
+        </form>
+        <p id="message" class="message" role="alert"></p>
+        <ul id="list" class="toc"></ul>
+      </section>
+    </main>
     <script type="module" src="/client/documents.js"></script>
   </body>
 </html>

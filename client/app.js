@@ -46,6 +46,7 @@ function updateStatus() {
   if (removed) {
     return;
   }
+  status.dataset.state = connection; // the page colours the status line by this (see style.css)
   const waiting = outbox.length;
   const changes = `${waiting} change${waiting === 1 ? "" : "s"}`;
   if (connection === "connecting") {
@@ -372,6 +373,7 @@ function connect() {
         box.disabled = true;
         await deleteCopy(myNumber, docId); // the saved copy must not outlive the access
         titleElement.textContent = "Access removed";
+        status.dataset.state = "error";
         status.textContent = "You no longer have access to this document.";
         return; // do not keep retrying
       }
@@ -417,6 +419,7 @@ function connect() {
     if (message.type === "snapshot") {
       role = message.role;
       box.readOnly = role === "viewer";
+      box.placeholder = role === "viewer" ? "This document is empty." : "Start typing...";
       if (role === "viewer") {
         // A viewer never writes: take the server's copy as it is (nothing to merge or re-send).
         replica.doc = message.doc;
@@ -572,12 +575,13 @@ async function start() {
       return;
     }
     const data = await response.json();
-    who.textContent = `Logged in as ${data.user.name} (${data.user.email})`;
+    who.textContent = `${data.user.name} (${data.user.email})`;
 
     // May I open this document? The server answers 404 for "not yours" and "does not exist".
     const docResponse = await fetch(`/api/documents/${encodeURIComponent(docId)}`);
     if (!docResponse.ok) {
       titleElement.textContent = "Document not found";
+      status.dataset.state = "error";
       status.textContent = "This document does not exist, or you do not have access to it.";
       return;
     }
@@ -595,6 +599,7 @@ async function start() {
     userId = myPrefix + Math.random().toString(36).slice(2, 8);
     replica = createReplica(userId);
     box.readOnly = role === "viewer";
+    box.placeholder = role === "viewer" ? "This document is empty." : "Start typing...";
 
     // Changes saved on this device earlier (maybe made offline)? Show them right away.
     const saved = await loadCopy(myNumber, docId);
@@ -605,6 +610,7 @@ async function start() {
       box.disabled = false;
     }
   } catch {
+    status.dataset.state = "error";
     status.textContent = "could not reach the server";
     return;
   }
