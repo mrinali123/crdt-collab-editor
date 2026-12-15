@@ -13,6 +13,36 @@ pool.on("error", (error) => {
   console.log(`database connection error: ${error.message}`);
 });
 
+// Errors that are worth trying again (the database is restarting, the network blipped).
+function isTemporary(error) {
+  const code = String(error.code || "");
+  return (
+    ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(code) ||
+    code.startsWith("08") || // connection problems
+    code.startsWith("57P") || // database shutting down or restarting
+    code.startsWith("53") || // out of resources
+    /Connection terminated|timeout/i.test(error.message)
+  );
+}
+
+// Run a database action; on a temporary error wait a bit and try again.
+// If the first try actually worked but its answer got lost, the retry writes a
+// duplicate row. That is harmless: replaying a duplicate op changes nothing.
+const RETRY_DELAYS_MS = [250, 500, 1000, 2000];
+
+async function withRetry(action) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!isTemporary(error) || attempt >= RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 export async function ensureDocument(docId) {
   await pool.query(
     "INSERT INTO documents (id) VALUES ($1) ON CONFLICT DO NOTHING",
@@ -22,9 +52,11 @@ export async function ensureDocument(docId) {
 
 // Returns the new row's id: the op's place in the log.
 export async function saveOp(docId, op) {
-  const result = await pool.query(
-    "INSERT INTO ops (doc_id, op) VALUES ($1, $2) RETURNING id",
-    [docId, JSON.stringify(op)]
+  const result = await withRetry(() =>
+    pool.query(
+      "INSERT INTO ops (doc_id, op) VALUES ($1, $2) RETURNING id",
+      [docId, JSON.stringify(op)]
+    )
   );
   return result.rows[0].id;
 }
@@ -49,12 +81,19 @@ export async function loadSnapshot(docId) {
 
 // Keep only the newest snapshot per document (never go backwards).
 export async function saveSnapshot(docId, upToOpId, doc) {
-  await pool.query(
-    `INSERT INTO snapshots (doc_id, up_to_op_id, doc)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (doc_id) DO UPDATE
-       SET up_to_op_id = EXCLUDED.up_to_op_id, doc = EXCLUDED.doc, created_at = now()
-       WHERE snapshots.up_to_op_id < EXCLUDED.up_to_op_id`,
-    [docId, upToOpId, JSON.stringify(doc)]
+  await withRetry(() =>
+    pool.query(
+      `INSERT INTO snapshots (doc_id, up_to_op_id, doc)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (doc_id) DO UPDATE
+         SET up_to_op_id = EXCLUDED.up_to_op_id, doc = EXCLUDED.doc, created_at = now()
+         WHERE snapshots.up_to_op_id < EXCLUDED.up_to_op_id`,
+      [docId, upToOpId, JSON.stringify(doc)]
+    )
   );
+}
+
+// Close all database connections (used when the server shuts down).
+export async function closeDatabase() {
+  await pool.end();
 }

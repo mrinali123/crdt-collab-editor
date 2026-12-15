@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { WebSocketServer, WebSocket } from "ws";
 import { createReplica, receiveOp, text } from "../core/crdt.js";
 import {
-  ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot,
+  ensureDocument, saveOp, loadOps, loadSnapshot, saveSnapshot, closeDatabase,
 } from "../db/db.js";
 
 // Limits, so one bad client cannot eat the server's memory.
@@ -29,9 +29,16 @@ const httpServer = http.createServer(async (req, res) => {
     res.end("not found");
     return;
   }
-  const content = await readFile(new URL("../" + file.path, import.meta.url));
-  res.writeHead(200, { "Content-Type": file.type });
-  res.end(content);
+  try {
+    const content = await readFile(new URL("../" + file.path, import.meta.url));
+    res.writeHead(200, { "Content-Type": file.type });
+    res.end(content);
+  } catch (error) {
+    // Without this, a failed file read would crash the whole server.
+    console.log(`could not serve ${pathname}: ${error.message}`);
+    res.writeHead(500);
+    res.end("server error");
+  }
 });
 
 const wss = new WebSocketServer({ server: httpServer, maxPayload: MAX_MESSAGE_BYTES });
@@ -40,6 +47,8 @@ const rooms = new Map(); // docId -> { replica, sockets, ready, saveQueue, lastO
 // Saves of a room that just closed and may still be writing, per document.
 // A new room for the same document waits for these before it loads.
 const flushing = new Map();
+
+let shuttingDown = false;
 
 function openRoom(docId) {
   const room = {
@@ -132,6 +141,11 @@ wss.on("connection", async (socket, request) => {
   const url = new URL(request.url, "http://localhost");
   const docId = url.searchParams.get("doc") || "default";
 
+  if (shuttingDown) {
+    socket.close(1013, "server is restarting, try again");
+    return;
+  }
+
   if (!DOC_ID_PATTERN.test(docId)) {
     socket.close(1008, "bad document name");
     return;
@@ -152,8 +166,8 @@ wss.on("connection", async (socket, request) => {
     } catch {
       return; // the document could not be loaded; this connection is being closed
     }
-    if (rooms.get(docId) !== room) {
-      return;
+    if (rooms.get(docId) !== room || shuttingDown) {
+      return; // ops that arrive now are not lost: the browser still has them and re-sends them later
     }
 
     let op;
@@ -232,6 +246,49 @@ wss.on("connection", async (socket, request) => {
     socket.send(JSON.stringify({ type: "snapshot", doc: room.replica.doc }));
   }
 });
+
+// Stop cleanly: finish saving, take final snapshots, close the database, then exit.
+async function shutdown(signal) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  console.log(`${signal} received: shutting down...`);
+
+  // If something gets stuck, give up after 10 seconds instead of hanging forever.
+  setTimeout(() => {
+    console.log("shutdown took too long, exiting anyway");
+    process.exit(1);
+  }, 10000).unref();
+
+  wss.close();
+  httpServer.close();
+  for (const client of wss.clients) {
+    client.close(1001, "server shutting down");
+  }
+
+  // Final snapshot for every open document, queued behind its pending saves.
+  for (const [docId, room] of rooms) {
+    room.saveQueue = room.saveQueue
+      .then(() => takeSnapshot(room, docId))
+      .catch((error) => {
+        console.log(`could not snapshot "${docId}": ${error.message}`);
+      });
+  }
+
+  const unfinished = [
+    ...[...rooms.values()].map((room) => room.saveQueue),
+    ...flushing.values(),
+  ];
+  await Promise.all(unfinished);
+
+  await closeDatabase();
+  console.log("all saved, bye");
+  process.exit(0);
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 httpServer.listen(8080, () => {
   console.log("server listening on http://localhost:8080");
