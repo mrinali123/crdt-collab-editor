@@ -47,14 +47,11 @@ for (const n of [1000, 5000, 20000, 50000]) {
   const typing = timeIt(20, (i) => applyTextChange(replica, before + "y".repeat(i + 1)));
 
   // 3. opening the document: merge the server's copy into an empty replica
-  let opening = NaN;
-  if (n <= 20000) {
-    const fresh = createReplica("4:bench");
-    const start = performance.now();
-    mergeSnapshot(fresh, letters);
-    opening = performance.now() - start;
-  }
+  const fresh = createReplica("4:bench");
+  const start = performance.now();
+  mergeSnapshot(fresh, letters);
+  const opening = performance.now() - start;
 
-  console.log(`${String(n).padStart(8)} | ${fmt(remote)}             | ${fmt(typing)}            | ${Number.isNaN(opening) ? "     (skipped: too slow)" : fmt(opening)}`);
+  console.log(`${String(n).padStart(8)} | ${fmt(remote)}             | ${fmt(typing)}            | ${fmt(opening)}`);
 }
 console.log("\nIf 'open document' grows about 25x when the document grows 5x, it is quadratic (O(n^2)).");
