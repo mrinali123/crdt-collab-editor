@@ -1,0 +1,38 @@
+/* Only the login page: the "Continue with Google" button and its "or" divider. */
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 28px 0 20px;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  border-bottom: 2px dotted #8d9d97;
+}
+
+/* a plain white label with the Google "G" in its own colours (Google asks for the logo to stay unchanged) */
+.google-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px 10px 14px;
+  background: #fff;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.google-button:hover {
+  background: var(--hl);
+}
+
+.google-g {
+  flex: none;
+}

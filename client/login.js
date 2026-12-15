@@ -8,7 +8,30 @@ const toggleButton = document.getElementById("toggle");
 const message = document.getElementById("message");
 const showPasswordButton = document.getElementById("showPassword");
 
+const googleBlock = document.getElementById("googleBlock");
+
 let mode = "login"; // or "register"
+
+// Why did a Google sign-in send us back here? The address carries a short code only;
+// we show our own sentence for it (never text taken from the address).
+const GOOGLE_ERRORS = {
+  google_failed: "Google sign-in did not work. Please try again.",
+  google_cancelled: "Google sign-in was cancelled.",
+  google_unverified: "Google says that email address is not verified, so we cannot use it.",
+  google_conflict: "That email already belongs to a different Google account.",
+};
+const errorCode = new URLSearchParams(location.search).get("error");
+if (errorCode && Object.hasOwn(GOOGLE_ERRORS, errorCode)) {
+  message.textContent = GOOGLE_ERRORS[errorCode];
+}
+
+// Show the Google button only when the server has Google sign-in set up.
+fetch("/api/auth/providers")
+  .then((response) => (response.ok ? response.json() : { google: false }))
+  .then((providers) => {
+    googleBlock.hidden = !providers.google;
+  })
+  .catch(() => {});
 
 toggleButton.onclick = () => {
   mode = mode === "login" ? "register" : "login";

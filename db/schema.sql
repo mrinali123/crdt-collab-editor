@@ -51,3 +51,8 @@ CREATE TABLE IF NOT EXISTS document_members (
 );
 
 CREATE INDEX IF NOT EXISTS document_members_user_idx ON document_members (user_id);
+
+-- Sign in with Google: the person's stable Google id ("sub"). password_hash above is
+-- already optional, so a Google-only user simply has no password.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub_idx ON users (google_sub) WHERE google_sub IS NOT NULL;

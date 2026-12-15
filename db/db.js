@@ -142,6 +142,65 @@ export async function findUserByEmail(email) {
   return result.rows[0] || null;
 }
 
+// Sign in with Google. One transaction decides who this Google account is:
+//   1. we have seen this Google id before          -> that user
+//   2. no, but a user with this (Google-verified) email exists -> link Google to that user,
+//      and DELETE its password: anyone could have registered that email earlier without
+//      proving they own it, so an old password must not keep working
+//   3. neither -> create a new user without a password
+// Returns { user, created, linked }, or { conflict: true } if the email belongs to a
+// different Google account.
+export async function findOrCreateGoogleUser(googleSub, email, name) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const bySub = await client.query(
+      "SELECT id, email, name FROM users WHERE google_sub = $1",
+      [googleSub]
+    );
+    if (bySub.rows[0]) {
+      await client.query("COMMIT");
+      return { user: bySub.rows[0], created: false, linked: false };
+    }
+
+    // FOR UPDATE: lock the row, so two logins at the same moment cannot both link it.
+    const byEmail = await client.query(
+      "SELECT id, email, name, google_sub FROM users WHERE email = $1 FOR UPDATE",
+      [email]
+    );
+    const existing = byEmail.rows[0];
+    if (existing) {
+      if (existing.google_sub) {
+        await client.query("ROLLBACK");
+        return { conflict: true };
+      }
+      await client.query(
+        "UPDATE users SET google_sub = $1, password_hash = NULL WHERE id = $2",
+        [googleSub, existing.id]
+      );
+      await client.query("COMMIT");
+      return {
+        user: { id: existing.id, email: existing.email, name: existing.name },
+        created: false,
+        linked: true,
+      };
+    }
+
+    const inserted = await client.query(
+      "INSERT INTO users (email, name, password_hash, google_sub) VALUES ($1, $2, NULL, $3) RETURNING id, email, name",
+      [email, name, googleSub]
+    );
+    await client.query("COMMIT");
+    return { user: inserted.rows[0], created: true, linked: false };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function createSession(tokenHash, userId, expiresAt) {
   await pool.query(
     "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",

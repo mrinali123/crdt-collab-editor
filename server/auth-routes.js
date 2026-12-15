@@ -1,11 +1,16 @@
 import { Router } from "express";
-import { createUser, findUserByEmail } from "../db/db.js";
+import { createUser, findUserByEmail, findOrCreateGoogleUser } from "../db/db.js";
 import {
   hashPassword, verifyPassword, burnTimeLikeAPasswordCheck,
   startSession, sessionCookieOptions, clearCookieOptions, SESSION_COOKIE,
-  endSession, endAllSessions,
+  endSession, endAllSessions, readCookie,
 } from "./auth.js";
 import { limitRequests, limits, clientIp, tooMany } from "./ratelimit.js";
+import {
+  googleEnabled, newLoginAttempt, readLoginAttempt, googleLoginUrl,
+  exchangeCode, checkIdToken, sameText, GoogleError,
+} from "./google.js";
+import { log } from "./log.js";
 
 export const authRouter = Router();
 
@@ -83,6 +88,101 @@ authRouter.post("/login", limitRequests(limits.loginIp, clientIp), async (req, r
   const token = await startSession(found.id);
   res.cookie(SESSION_COOKIE, token, sessionCookieOptions());
   res.json({ user: { id: found.id, email: found.email, name: found.name } });
+});
+
+// ---------- Sign in with Google ----------
+
+const GOOGLE_COOKIE = "oauth";
+const GOOGLE_COOKIE_PATH = "/api/auth/google";
+const LOGIN_PAGE = "/client/login.html";
+
+function googleCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: "lax", // must be lax (not strict): the browser comes back from google.com
+    secure: process.env.NODE_ENV === "production",
+    path: GOOGLE_COOKIE_PATH, // only sent to the Google routes
+  };
+}
+
+// Failures send the person back to the login page with a short code that the page turns into
+// a friendly sentence. Nothing from Google or from the request is ever put in the address.
+function backToLogin(res, code) {
+  res.redirect(`${LOGIN_PAGE}?error=${code}`);
+}
+
+// Does the login page need to show the Google button?
+authRouter.get("/auth/providers", (req, res) => {
+  res.json({ google: googleEnabled });
+});
+
+// Step 1: remember a fresh state, nonce and verifier in a short-lived cookie, then go to Google.
+authRouter.get("/auth/google", limitRequests(limits.loginIp, clientIp), (req, res) => {
+  if (!googleEnabled) {
+    return res.status(404).json({ error: "Google sign-in is not set up." });
+  }
+  const attempt = newLoginAttempt();
+  res.cookie(GOOGLE_COOKIE, attempt.cookieValue, { ...googleCookieOptions(), maxAge: 10 * 60 * 1000 });
+  res.set("Cache-Control", "no-store");
+  res.redirect(googleLoginUrl(attempt));
+});
+
+// Step 2: Google sends the browser back here with ?code=...&state=...
+authRouter.get("/auth/google/callback", limitRequests(limits.loginIp, clientIp), async (req, res) => {
+  if (!googleEnabled) {
+    return res.status(404).json({ error: "Google sign-in is not set up." });
+  }
+  res.set("Cache-Control", "no-store");
+
+  // The cookie is good for exactly one trip back, however it ends.
+  const attempt = readLoginAttempt(req.headers.cookie && readCookie(req.headers.cookie, GOOGLE_COOKIE));
+  res.clearCookie(GOOGLE_COOKIE, googleCookieOptions());
+
+  const { code, state, error } = req.query;
+  if (typeof error === "string") {
+    return backToLogin(res, error === "access_denied" ? "google_cancelled" : "google_failed");
+  }
+  if (!attempt || typeof state !== "string" || !sameText(state, attempt.state)) {
+    log.warn("google_failed", { reason: "bad_state" });
+    return backToLogin(res, "google_failed");
+  }
+  if (typeof code !== "string" || code.length < 1 || code.length > 2000) {
+    log.warn("google_failed", { reason: "no_code" });
+    return backToLogin(res, "google_failed");
+  }
+
+  try {
+    const idToken = await exchangeCode(code, attempt.verifier);
+    const person = checkIdToken(idToken, attempt.nonce);
+
+    let result;
+    try {
+      result = await findOrCreateGoogleUser(person.sub, person.email, person.name);
+    } catch (error) {
+      if (error.code !== "23505") throw error;
+      result = await findOrCreateGoogleUser(person.sub, person.email, person.name); // two first logins at once
+    }
+    if (result.conflict) {
+      log.warn("google_failed", { reason: "email_belongs_to_other_google_account" });
+      return backToLogin(res, "google_conflict");
+    }
+
+    if (result.linked) {
+      // The old password is gone (see findOrCreateGoogleUser); also end every old session.
+      await endAllSessions(result.user.id);
+    }
+    const token = await startSession(result.user.id);
+    res.cookie(SESSION_COOKIE, token, sessionCookieOptions());
+    log.info("google_login", { user: result.user.id, created: result.created, linked: result.linked });
+    res.redirect("/");
+  } catch (error) {
+    const reason = error instanceof GoogleError ? error.reason : "unexpected";
+    if (reason === "email_not_verified") {
+      return backToLogin(res, "google_unverified");
+    }
+    log.warn("google_failed", { reason, ...(reason === "unexpected" ? { error } : {}) });
+    backToLogin(res, "google_failed");
+  }
 });
 
 authRouter.get("/me", (req, res) => {
