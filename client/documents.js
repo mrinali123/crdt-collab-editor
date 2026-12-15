@@ -1,3 +1,5 @@
+import { clearAllCopies, countUnsyncedDocuments } from "/client/localstore.js";
+
 const who = document.getElementById("who");
 const list = document.getElementById("list");
 const message = document.getElementById("message");
@@ -8,9 +10,16 @@ function goToLogin() {
 }
 
 async function logOut(path) {
+  // Offline edits waiting in this browser are deleted by logging out: ask first.
+  const waiting = await countUnsyncedDocuments();
+  if (waiting > 0 &&
+      !confirm(`${waiting} document(s) on this device have changes that never reached the server. Logging out deletes them. Log out anyway?`)) {
+    return;
+  }
   try {
     await fetch(path, { method: "POST" });
   } finally {
+    await clearAllCopies(); // nobody else using this browser may read your documents
     goToLogin();
   }
 }

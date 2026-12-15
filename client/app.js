@@ -2,6 +2,7 @@ import {
   createReplica, receiveOp, mergeSnapshot, text, applyTextChange,
   idBeforeVisibleIndex, visibleIndexAfterId,
 } from "/core/crdt.js";
+import { loadCopy, saveCopy, deleteCopy, clearAllCopies } from "/client/localstore.js";
 
 const docId = new URLSearchParams(location.search).get("doc");
 if (!docId) {
@@ -19,6 +20,121 @@ const titleElement = document.getElementById("title");
 
 let ws = null;
 let retryDelay = 500;
+
+// ---------- offline editing ----------
+// Every change I make goes into the "outbox" first and is sent from there. When the
+// connection is down, changes simply wait in the outbox (and in the saved local copy).
+let outbox = [];              // ops that have not been sent yet, in order
+let connection = "connecting"; // "connecting" | "loading" | "online" | "offline"
+let connectionReady = false;   // true once this connection delivered its snapshot
+let hasBaseline = false;       // do I have a copy of the document to edit (saved or from the server)?
+let removed = false;           // access to this document ended
+let loggingOut = false;        // stops saving once the local copies are being wiped
+let retryNote = "";
+let saveTimer = null;
+let drainTimer = null;
+
+// Sending is paced so that even a huge offline edit never hits the server's rate limit
+// (server: burst 10,000 then 200 per second; we stay well below that).
+const SEND_BURST = 3000;       // this many ops may go out at once...
+const SEND_PER_SECOND = 150;   // ...then about this many per second
+const SEND_TICK_MS = 50;
+let sendTokens = SEND_BURST;
+let lastRefill = Date.now();
+
+function updateStatus() {
+  if (removed) {
+    return;
+  }
+  const waiting = outbox.length;
+  const changes = `${waiting} change${waiting === 1 ? "" : "s"}`;
+  if (connection === "connecting") {
+    status.textContent = "connecting...";
+  } else if (connection === "loading") {
+    status.textContent = "connected, loading the document...";
+  } else if (connection === "offline") {
+    if (role === "viewer") {
+      status.textContent = `disconnected, retrying${retryNote}...`;
+    } else if (waiting > 0) {
+      status.textContent = `disconnected, retrying${retryNote}... ${changes} saved on this device, they will sync when you are back`;
+    } else if (hasBaseline) {
+      status.textContent = `disconnected, retrying${retryNote}... you can keep typing, changes sync later`;
+    } else {
+      status.textContent = `disconnected, retrying${retryNote}...`;
+    }
+  } else if (role === "viewer") {
+    status.textContent = "connected (read-only: you can view this document, not edit it)";
+  } else if (waiting > 0) {
+    status.textContent = `connected as ${role}, syncing ${changes}...`;
+  } else {
+    status.textContent = `connected as ${role} (${userId})`;
+  }
+}
+
+// Send what the outbox holds, as fast as the pacing allows.
+function drain() {
+  clearTimeout(drainTimer);
+  drainTimer = null;
+  if (!ws || ws.readyState !== WebSocket.OPEN || !connectionReady) {
+    return;
+  }
+  const now = Date.now();
+  sendTokens = Math.min(SEND_BURST, sendTokens + ((now - lastRefill) / 1000) * SEND_PER_SECOND);
+  lastRefill = now;
+
+  const count = Math.min(outbox.length, Math.floor(sendTokens), 300);
+  for (const op of outbox.splice(0, count)) {
+    ws.send(JSON.stringify(op));
+  }
+  sendTokens -= count;
+
+  if (outbox.length > 0) {
+    drainTimer = setTimeout(drain, SEND_TICK_MS);
+  } else {
+    scheduleSave();       // everything is sent: store the "nothing unsynced" state
+    scheduleCursorSend(); // my cursor may now point at letters the server has
+  }
+  updateStatus();
+}
+
+function queueLocalOps(ops) {
+  for (const op of ops) {
+    outbox.push(op);
+  }
+  drain();
+  updateStatus();
+  scheduleSave();
+}
+
+// Keep a copy of the document in this browser (at most about once a second).
+function scheduleSave() {
+  if (saveTimer === null && !loggingOut) {
+    saveTimer = setTimeout(saveNow, 1000);
+  }
+}
+
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (loggingOut || removed || !replica || !hasBaseline || !myPrefix) {
+    return;
+  }
+  saveCopy(myNumber, docId, replica.doc, outbox.length);
+}
+
+// Leaving with changes that never reached the server? Let the browser ask first.
+window.addEventListener("beforeunload", (event) => {
+  saveNow();
+  if (outbox.length > 0 && !loggingOut) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    saveNow();
+  }
+});
 
 // ---------- who is here, and where their cursors are ----------
 // Presence is temporary. The server tells us who is in this document; we draw a chip
@@ -188,6 +304,9 @@ function sendCursor() {
   if (!presenceReady || !replica || !ws || ws.readyState !== WebSocket.OPEN || document.activeElement !== box) {
     return;
   }
+  if (outbox.length > 0) {
+    return; // the cursor may point at letters the server does not have yet; drain() calls us again
+  }
   const at = currentAnchor();
   const key = JSON.stringify(at);
   if (key === lastSentKey) {
@@ -220,14 +339,20 @@ function connect() {
 
   socket.onopen = () => {
     retryDelay = 500;
-    status.textContent = "connected, loading the document...";
-    box.disabled = false;
+    connection = "loading";
+    updateStatus();
   };
 
   socket.onclose = async (event) => {
-    box.disabled = true;
+    connection = "offline";
+    connectionReady = false;
     presenceReady = false;
     clearPeers();
+    // The box stays usable (offline editing). Only when my access or login changed is it
+    // locked until the server tells me what I am allowed to do now.
+    if (event.code === 4401 || event.code === 4403) {
+      box.disabled = true;
+    }
     if (event.code === 4429) {
       retryDelay = Math.max(retryDelay, 5000); // we were sending too much: wait before coming back
     }
@@ -240,6 +365,10 @@ function connect() {
       }
       const doc = await fetch(`/api/documents/${encodeURIComponent(docId)}`);
       if (doc.status === 404) {
+        removed = true;
+        outbox = [];
+        box.disabled = true;
+        await deleteCopy(myNumber, docId); // the saved copy must not outlive the access
         titleElement.textContent = "Access removed";
         status.textContent = "You no longer have access to this document.";
         return; // do not keep retrying
@@ -247,7 +376,8 @@ function connect() {
     } catch {
       // server unreachable: fall through and retry
     }
-    status.textContent = `disconnected, retrying in ${retryDelay / 1000}s...`;
+    retryNote = ` in ${retryDelay / 1000}s`;
+    updateStatus();
     setTimeout(connect, retryDelay);
     retryDelay = Math.min(retryDelay * 2, 10000);
   };
@@ -289,21 +419,26 @@ function connect() {
         // A viewer never writes: take the server's copy as it is (nothing to merge or re-send).
         replica.doc = message.doc;
         replica.pending = [];
-        status.textContent = "connected (read-only: you can view this document, not edit it)";
+        outbox = [];
       } else {
-        status.textContent = `connected as ${role} (${userId})`;
-        // Merge (do not replace), then send the server whatever it is missing.
+        // Merge (do not replace). Whatever the server is missing becomes the outbox: that
+        // covers edits made offline, also those from before a refresh (loaded from the saved copy).
+        // Only letters I wrote myself are re-sent (the server rejects other people's ids);
+        // their authors re-send them when they reconnect.
         const missing = mergeSnapshot(replica, message.doc);
-        for (const op of missing) {
-          // Only re-send letters I wrote myself (the server rejects other people's ids).
-          // Their authors re-send them when they reconnect.
-          if (op.type === "remove" || op.id[0].startsWith(myPrefix)) {
-            socket.send(JSON.stringify(op));
-          }
-        }
+        outbox = missing.filter((op) => op.type === "remove" || op.id[0].startsWith(myPrefix));
       }
+      connection = "online";
+      connectionReady = true;
+      hasBaseline = true;
+      box.disabled = false;
+      sendTokens = SEND_BURST;
+      lastRefill = Date.now();
+      drain();
+      scheduleSave();
     } else {
       receiveOp(replica, message);
+      scheduleSave();
     }
     box.value = text(replica);
 
@@ -317,6 +452,7 @@ function connect() {
       presenceReady = true;  // from now on my cursor may be sent
       lastSentKey = null;
       scheduleCursorSend();
+      updateStatus();
     }
     queueDraw(); // other people's cursors move with the text
   };
@@ -326,21 +462,22 @@ box.addEventListener("input", () => {
   if (!replica || role === "viewer") {
     return;
   }
-  const ops = applyTextChange(replica, box.value);
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    for (const op of ops) {
-      ws.send(JSON.stringify(op));
-    }
-  }
-  // If the socket is not open, the ops stay in the replica and are
-  // sent automatically after reconnecting (via mergeSnapshot).
+  // The change is applied to my copy right away; the ops go into the outbox, which sends
+  // them now if connected, or keeps them until the connection is back.
+  queueLocalOps(applyTextChange(replica, box.value));
 });
 
 // ---- who is logged in? (the server decides; the page just asks)
 async function logOut(path) {
+  if (outbox.length > 0 &&
+      !confirm(`${outbox.length} of your changes have not reached the server yet. Logging out deletes the copy saved on this device, so they would be lost. Log out anyway?`)) {
+    return;
+  }
+  loggingOut = true;
   try {
     await fetch(path, { method: "POST" });
   } finally {
+    await clearAllCopies(); // nobody else using this browser may read your documents
     location.href = "/client/login.html";
   }
 }
@@ -455,6 +592,16 @@ async function start() {
     myPrefix = `${data.user.id}:`;
     userId = myPrefix + Math.random().toString(36).slice(2, 8);
     replica = createReplica(userId);
+    box.readOnly = role === "viewer";
+
+    // Changes saved on this device earlier (maybe made offline)? Show them right away.
+    const saved = await loadCopy(myNumber, docId);
+    if (saved) {
+      replica.doc = saved;
+      box.value = text(replica);
+      hasBaseline = true;
+      box.disabled = false;
+    }
   } catch {
     status.textContent = "could not reach the server";
     return;
